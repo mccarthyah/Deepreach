@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="EquipmentDef" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/equipment_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = &"overdrive"
+display_name = "Overdrive Coils"
+summary = "+14% speed · +15% acceleration · -10 max hull"
+unlock_after_stage = 4
+speed_mult = 1.14
+accel_mult = 1.15
+hull_bonus = -10.0

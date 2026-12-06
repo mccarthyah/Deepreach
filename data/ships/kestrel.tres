@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="ShipLoadout" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/ship_loadout.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = &"kestrel"
+display_name = "Kestrel"
+summary = "Fast scout skiff · 2 berths · balanced cutter and filter"
+hold_capacity = 2
+max_speed = 265.0
+acceleration = 980.0
+coast_drag = 420.0
+cutter_power = 1.0
+gas_threshold = 0.2
+hull_max = 100.0
+accent = Color(0.663, 1, 0.941, 1)

@@ -1,0 +1,12 @@
+[gd_resource type="Resource" script_class="EquipmentDef" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/equipment_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = &"aegis"
+display_name = "Aegis Baffle"
+summary = "+8% gas threshold · -8% top speed"
+unlock_after_stage = 2
+speed_mult = 0.92
+threshold_bonus = 0.08

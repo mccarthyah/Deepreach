@@ -1,356 +1,313 @@
+class_name ExpeditionController
 extends Node2D
+## Scene controller for one expedition (or multi-depth Endless run).
+## Managed by DeepreachGame when launched from the Command Hub; also runnable
+## standalone with F6 on presentation/expedition_scene.tscn without touching saves.
 
-const SIZE := Vector2i(48, 32)
-const CELL := 28
-const LOADOUTS := [
-	{"name": "Kestrel", "hold": 2, "speed": 265.0, "cutter": 1.0, "filter": 0.20},
-	{"name": "Morrow", "hold": 3, "speed": 190.0, "cutter": 0.80, "filter": 0.20},
-	{"name": "Flint", "hold": 2, "speed": 215.0, "cutter": 1.65, "filter": 0.31},
-]
-const DOCK := Vector2i(5, 5)
+signal run_finished()
+signal exit_to_hub_requested()
+signal retry_mission_requested()
+signal next_mission_requested(stage: int)
+signal new_endless_requested()
 
-var terrain := PackedByteArray()
-var durability := PackedFloat32Array()
-var gas := PackedFloat32Array()
-var explored := PackedByteArray()
-var seen := PackedByteArray()
-var wildlife: Array[Vector2i] = []
-var vents: Array[Vector2i] = []
-var walls: Dictionary = {}
-var seed_value := 3071
-var loadout_index := 0
-var carried := 0
-var delivered := 0
-var hull := 100.0
-var gas_clock := 0.0
-var cutter_clock := 0.0
-var heading := Vector2.RIGHT
-var paused := false
-var status := ""
+@export var standalone_seed: int = GameRules.DEFAULT_SEED
 
-@onready var ship: CharacterBody2D = $Ship
-@onready var hud: Label = $Interface/HUD
+var sim: ExpeditionSim
+var managed_by_hub: bool = false
+var defer_standalone: bool = false
+var master_volume: float = 0.8
+var screen_shake: bool = true
+var muted: bool = false
+
+var _overlay_lock: float = 0.0
+var _finish_notified: bool = false
+var _shake_strength: float = 0.0
+var _visual_rng := RandomNumberGenerator.new()
+
+@onready var ship_body: CharacterBody2D = $Ship
+@onready var camera: Camera2D = $Camera
+@onready var world_view: CavernView = $WorldView
+@onready var hud: HUD = $Interface/HUD
+@onready var audio: SynthAudio = $Audio
 
 func _ready() -> void:
-	for action in ["left", "right", "up", "down", "rescue", "cut", "pause_run", "retry", "new_run", "loadout"]:
-		InputMap.add_action(action)
-	bind_key("left", KEY_A)
-	bind_key("left", KEY_LEFT)
-	bind_key("right", KEY_D)
-	bind_key("right", KEY_RIGHT)
-	bind_key("up", KEY_W)
-	bind_key("up", KEY_UP)
-	bind_key("down", KEY_S)
-	bind_key("down", KEY_DOWN)
-	bind_key("rescue", KEY_E)
-	bind_key("cut", KEY_SPACE)
-	bind_key("pause_run", KEY_ESCAPE)
-	bind_key("retry", KEY_R)
-	bind_key("new_run", KEY_N)
-	bind_key("loadout", KEY_TAB)
-	bind_axis("left", JOY_AXIS_LEFT_X, -1)
-	bind_axis("right", JOY_AXIS_LEFT_X, 1)
-	bind_axis("up", JOY_AXIS_LEFT_Y, -1)
-	bind_axis("down", JOY_AXIS_LEFT_Y, 1)
-	bind_axis("cut", JOY_AXIS_TRIGGER_RIGHT, 1)
-	bind_button("rescue", JOY_BUTTON_A)
-	bind_button("pause_run", JOY_BUTTON_START)
-	bind_button("retry", JOY_BUTTON_X)
-	bind_button("new_run", JOY_BUTTON_Y)
-	bind_button("loadout", JOY_BUTTON_LEFT_SHOULDER)
-	start_run()
+	_visual_rng.randomize()
+	InputSetup.ensure_actions()
+	if not GameRules.engine_matches_pin():
+		push_warning("Deepreach baseline is pinned to %s; running on %s" % [GameRules.ENGINE_PIN, GameRules.engine_string()])
+	if sim == null and not defer_standalone:
+		# Standalone F6 launch: quick mode, Stage 1 terrain, all ships available.
+		var cfg := CampaignCatalog.mission_for_stage(1).to_run_config(&"kestrel", &"standard", {})
+		cfg.mode = &"quick"
+		cfg.seed_value = standalone_seed
+		cfg.allowed_ships = [&"kestrel", &"morrow", &"flint"]
+		launch(cfg, false)
 
-func bind_key(action: String, key: Key) -> void:
-	var event := InputEventKey.new()
-	event.physical_keycode = key
-	InputMap.action_add_event(action, event)
+func launch(cfg: RunConfig, from_hub: bool = true) -> void:
+	managed_by_hub = from_hub
+	if sim == null:
+		sim = ExpeditionSim.new()
+		sim.event_emitted.connect(_on_sim_event)
+	sim.configure_run(cfg)
+	_finish_notified = false
+	_overlay_lock = 0.25
+	hud.managed_by_hub = from_hub
+	hud.muted = muted
+	audio.set_master_volume(master_volume)
+	audio.set_muted(muted)
+	_sync_after_layout_change(true)
+	hud.push_toast("%s · %s" % [sim.biome.display_name, cfg.mission_title], HUD.MINT, 3.4)
 
-func bind_axis(action: String, axis: JoyAxis, direction: float) -> void:
-	var event := InputEventJoypadMotion.new()
-	event.axis = axis
-	event.axis_value = direction
-	InputMap.action_add_event(action, event)
+func set_settlement(summary: Dictionary) -> void:
+	hud.settlement = summary
+	_overlay_lock = maxf(_overlay_lock, 0.45)
+	if int(summary.get("new_stars", 0)) > 0 or (bool(summary.get("won", false)) and not bool(summary.get("mode", &"") == &"endless")):
+		audio.play(&"star", -2.0)
 
-func bind_button(action: String, button: JoyButton) -> void:
-	var event := InputEventJoypadButton.new()
-	event.button_index = button
-	InputMap.action_add_event(action, event)
+func apply_audio_settings(volume: float, is_muted: bool) -> void:
+	master_volume = clampf(volume, 0.0, 1.0)
+	muted = is_muted
+	audio.set_master_volume(master_volume)
+	audio.set_muted(muted)
+	hud.muted = muted
 
-func index(cell: Vector2i) -> int:
-	return cell.y * SIZE.x + cell.x
-
-func inside(cell: Vector2i) -> bool:
-	return Rect2i(Vector2i.ZERO, SIZE).has_point(cell)
-
-func center(cell: Vector2i) -> Vector2:
-	return (Vector2(cell) + Vector2(0.5, 0.5)) * CELL
-
-func open_patch(cell: Vector2i, radius: int) -> void:
-	for y in range(-radius, radius + 1):
-		for x in range(-radius, radius + 1):
-			var point := cell + Vector2i(x, y)
-			if Rect2i(Vector2i.ONE, SIZE - Vector2i(2, 2)).has_point(point):
-				terrain[index(point)] = 0
-
-func start_run() -> void:
-	for wall: StaticBody2D in walls.values():
-		remove_child(wall)
-		wall.queue_free()
-	walls.clear()
-	wildlife.clear()
-	vents.clear()
-	var count := SIZE.x * SIZE.y
-	terrain.resize(count)
-	durability.resize(count)
-	gas.resize(count)
-	explored.resize(count)
-	seen.resize(count)
-	gas.fill(0.0)
-	explored.fill(0)
-	seen.fill(0)
-	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_value
-	for y in range(SIZE.y):
-		for x in range(SIZE.x):
-			var cell := Vector2i(x, y)
-			var i := index(cell)
-			terrain[i] = 3 if x == 0 or y == 0 or x == SIZE.x - 1 or y == SIZE.y - 1 else rng.randi_range(1, 2)
-			durability[i] = 0.25 if terrain[i] == 1 else 0.70
-	var rooms: Array[Vector2i] = [DOCK]
-	for row in range(3):
-		for column in range(4):
-			if row == 0 and column == 0:
-				continue
-			var room := Vector2i(6 + column * 11 + rng.randi_range(-2, 2), 5 + row * 10 + rng.randi_range(-2, 2))
-			var previous := rooms.back() as Vector2i
-			connect_rooms(previous, room)
-			if row > 0 and column > 0 and rng.randf() < 0.6:
-				connect_rooms(rooms[rooms.size() - 4], room)
-			rooms.append(room)
-	for room in rooms:
-		open_patch(room, rng.randi_range(2, 3))
-	for slot in [2, 5, 9, 11]:
-		wildlife.append(rooms[slot])
-	vents.assign([rooms[3], rooms[7], rooms[10]])
-	for y in range(SIZE.y):
-		for x in range(SIZE.x):
-			var cell := Vector2i(x, y)
-			if terrain[index(cell)] != 0:
-				add_wall(cell)
-	ship.position = center(DOCK)
-	ship.velocity = Vector2.ZERO
-	heading = Vector2.RIGHT
-	carried = 0
-	delivered = 0
-	hull = 100.0
-	gas_clock = 0.0
-	cutter_clock = 0.0
-	paused = false
-	status = ""
-	update_visibility()
-
-func connect_rooms(from: Vector2i, to: Vector2i) -> void:
-	var cursor := from
-	while cursor.x != to.x:
-		open_patch(cursor, 1)
-		cursor.x += signi(to.x - cursor.x)
-	while cursor.y != to.y:
-		open_patch(cursor, 1)
-		cursor.y += signi(to.y - cursor.y)
-
-func add_wall(cell: Vector2i) -> void:
-	var wall := StaticBody2D.new()
-	var shape := CollisionShape2D.new()
-	var rectangle := RectangleShape2D.new()
-	rectangle.size = Vector2(CELL, CELL)
-	shape.shape = rectangle
-	wall.add_child(shape)
-	wall.position = center(cell)
-	add_child(wall)
-	walls[cell] = wall
+func _sync_after_layout_change(reset_transients: bool) -> void:
+	if reset_transients:
+		world_view.clear_transients()
+	world_view.bind_simulation(sim)
+	hud.bind_simulation(sim, reset_transients)
+	ship_body.position = sim.ship_position
+	ship_body.velocity = Vector2.ZERO
+	camera.position = sim.ship_position
+	camera.offset = Vector2.ZERO
+	camera.reset_smoothing()
+	audio.set_cutter_active(false)
 
 func _physics_process(delta: float) -> void:
-	if Input.is_action_just_pressed("retry") or Input.is_action_just_pressed("new_run"):
-		if Input.is_action_just_pressed("new_run"):
-			seed_value += 1
-		start_run()
+	if sim == null:
+		return
+	if Input.is_action_just_pressed("mute_audio"):
+		apply_audio_settings(master_volume, not muted)
+		hud.push_toast("Audio muted" if muted else "Audio enabled", HUD.TEXT_DIM, 1.6)
+
+	match sim.run_state:
+		ExpeditionSim.RunState.SECTOR_CLEARED:
+			_process_boon_draft_input()
+			audio.set_cutter_active(false)
+			return
+		ExpeditionSim.RunState.WON, ExpeditionSim.RunState.LOST:
+			_process_settlement_input()
+			audio.set_cutter_active(false)
+			return
+
+	if Input.is_action_just_pressed("retry"):
+		_request_retry()
+		return
 	if Input.is_action_just_pressed("pause_run"):
-		paused = not paused
-	if not paused and hull > 0.0 and delivered < 4:
-		if Input.is_action_just_pressed("loadout"):
-			cycle_loadout()
-		var direction := Input.get_vector("left", "right", "up", "down")
-		if direction.length_squared() > 0.01:
-			heading = direction.normalized()
-		ship.velocity = ship.velocity.move_toward(direction * float(LOADOUTS[loadout_index]["speed"]), 1050.0 * delta)
-		ship.move_and_slide()
+		sim.set_paused(not sim.paused)
+		audio.play(&"ui", -6.0)
+
+	if sim.paused:
 		if Input.is_action_just_pressed("rescue"):
-			interact()
-		if Input.is_action_pressed("cut"):
-			cutter_clock = 0.12
-			cut_wall(delta)
-		cutter_clock = maxf(0.0, cutter_clock - delta)
-		gas_clock += delta
-		while gas_clock >= 0.1:
-			gas_clock -= 0.1
-			step_gas()
-			var concentration := gas[index(world_cell(ship.position))]
-			hull = maxf(0.0, hull - maxf(0.0, concentration - float(LOADOUTS[loadout_index]["filter"])) * 3.5)
-		update_visibility()
-	update_hud()
-	queue_redraw()
-
-func world_cell(point: Vector2) -> Vector2i:
-	return Vector2i(floori(point.x / CELL), floori(point.y / CELL))
-
-func at_dock() -> bool:
-	return ship.position.distance_to(center(DOCK)) < 45.0
-
-func cargo_capacity() -> int:
-	return int(LOADOUTS[loadout_index]["hold"])
-
-func cycle_loadout() -> void:
-	if not at_dock() or carried > 0:
-		status = "Unload at Relay Dock to change ships"
-		return
-	loadout_index = (loadout_index + 1) % LOADOUTS.size()
-	status = "%s ready" % LOADOUTS[loadout_index]["name"]
-
-func interact() -> void:
-	if at_dock():
-		if carried > 0:
-			hull = minf(100.0, hull + 15.0 * carried)
-			status = "Cargo delivered. Dock service complete."
-		else:
-			status = "Dock ready. Tab / LB changes ship."
-		delivered += carried
-		carried = 0
-		return
-	for i in range(wildlife.size()):
-		if ship.position.distance_to(center(wildlife[i])) <= 34.0:
-			if carried < cargo_capacity():
-				wildlife.remove_at(i)
-				carried += 1
-				status = "Glowfin aboard"
+			sim.set_paused(false)
+		elif Input.is_action_just_pressed("new_run"):
+			if managed_by_hub:
+				exit_to_hub_requested.emit()
 			else:
-				status = "Hold full. Return to Relay Dock."
-			return
-	status = "Move closer to wildlife or Relay Dock"
-
-func cut_wall(delta: float) -> void:
-	for distance in range(8, 57, 4):
-		var cell := world_cell(ship.position + heading * distance)
-		if not inside(cell):
-			return
-		var i := index(cell)
-		if terrain[i] == 0:
-			continue
-		if terrain[i] != 3:
-			durability[i] -= delta * float(LOADOUTS[loadout_index]["cutter"])
-			if durability[i] <= 0.0:
-				terrain[i] = 0
-				var wall: StaticBody2D = walls[cell]
-				wall.queue_free()
-				walls.erase(cell)
+				_start_standalone(sim.seed_value + 1)
+		audio.set_cutter_active(false)
 		return
 
-func step_gas() -> void:
-	var next := gas.duplicate()
-	for y in range(1, SIZE.y - 1):
-		for x in range(1, SIZE.x - 1):
-			var cell := Vector2i(x, y)
-			var i := index(cell)
-			if terrain[i] != 0:
-				continue
-			for offset: Vector2i in [Vector2i.RIGHT, Vector2i.DOWN]:
-				var j := index(cell + offset)
-				if terrain[j] == 0:
-					var transfer := 0.15 * (gas[i] - gas[j])
-					next[i] -= transfer
-					next[j] += transfer
-	for i in range(next.size()):
-		next[i] = clampf(next[i] * 0.997, 0.0, 1.0)
-	for vent in vents:
-		var i := index(vent)
-		next[i] = minf(1.0, next[i] + 0.22)
-	gas = next
+	var command := InputSetup.read_command()
+	sim.advance_frame(delta, command)
+	ship_body.position = sim.ship_position
+	ship_body.velocity = sim.ship_velocity
+	audio.set_cutter_active(sim.cutter_active and sim.run_state == ExpeditionSim.RunState.ACTIVE)
 
-func update_visibility() -> void:
-	seen.fill(0)
-	var origin := world_cell(ship.position)
-	for y in range(-7, 8):
-		for x in range(-7, 8):
-			var offset := Vector2i(x, y)
-			var target := origin + offset
-			if not inside(target) or offset.length() > 7.5:
-				continue
-			if sight_clear(origin, target):
-				seen[index(target)] = 1
-				explored[index(target)] = 1
+func _process(delta: float) -> void:
+	if sim == null:
+		return
+	_overlay_lock = maxf(0.0, _overlay_lock - maxf(delta, GameRules.SIM_DT))
+	hud.overlay_locked = _overlay_lock > 0.0
+	var lookahead := sim.heading * 26.0 + sim.ship_velocity * 0.16
+	camera.position = sim.ship_position + lookahead
+	_shake_strength = move_toward(_shake_strength, 0.0, delta * 16.0)
+	if screen_shake and _shake_strength > 0.05:
+		camera.offset = Vector2(
+			_visual_rng.randf_range(-1.0, 1.0), _visual_rng.randf_range(-1.0, 1.0)
+		) * _shake_strength
+	else:
+		camera.offset = Vector2.ZERO
 
-func sight_clear(origin: Vector2i, target: Vector2i) -> bool:
-	var distance := origin.distance_to(target)
-	var samples := ceili(distance * 3.0)
-	for step in range(1, samples):
-		var point := Vector2i(Vector2(origin).lerp(Vector2(target), float(step) / samples).round())
-		if point != target and terrain[index(point)] != 0:
-			return false
-	return true
+func _unhandled_input(event: InputEvent) -> void:
+	if sim == null or _overlay_lock > 0.0:
+		return
+	if sim.run_state == ExpeditionSim.RunState.SECTOR_CLEARED and event is InputEventKey:
+		var key_event := event as InputEventKey
+		if key_event.pressed and not key_event.echo:
+			match key_event.physical_keycode:
+				KEY_1:
+					_confirm_descend(0)
+				KEY_2:
+					_confirm_descend(1)
+				KEY_3:
+					_confirm_descend(2)
+				KEY_ENTER, KEY_KP_ENTER:
+					_confirm_descend(hud.draft_cursor)
+	elif (sim.run_state == ExpeditionSim.RunState.WON or sim.run_state == ExpeditionSim.RunState.LOST) and event is InputEventKey:
+		var key_event := event as InputEventKey
+		if key_event.pressed and not key_event.echo and (key_event.physical_keycode == KEY_ENTER or key_event.physical_keycode == KEY_KP_ENTER):
+			_primary_settlement_action()
 
-func update_hud() -> void:
-	var message := status
-	if paused:
-		message = "Paused"
-	if hull <= 0.0:
-		message = "Hull lost. Press R / X to retry."
-	elif delivered == 4:
-		message = "Expedition complete. All glowfins safe."
-	hud.text = "DEEPREACH   •   %s     |     SEED %d\nHULL %d%%      GAS %d%%      HOLD %d / %d      SAFE %d / 4\n%s\nWASD / Stick   •   E / A Rescue   •   Space / RT Cut\nEsc / Start Pause   •   R / X Retry   •   N / Y New seed   •   Tab / LB Ship at dock" % [LOADOUTS[loadout_index]["name"], seed_value, ceili(hull), roundi(gas[index(world_cell(ship.position))] * 100.0), carried, cargo_capacity(), delivered, message]
-	$Interface/Map.queue_redraw()
+func _process_boon_draft_input() -> void:
+	if _overlay_lock > 0.0:
+		return
+	var count := maxi(1, sim.boon_choices.size())
+	if Input.is_action_just_pressed("ui_right"):
+		hud.draft_cursor = (hud.draft_cursor + 1) % count
+		audio.play(&"ui", -4.0)
+	elif Input.is_action_just_pressed("ui_left"):
+		hud.draft_cursor = (hud.draft_cursor - 1 + count) % count
+		audio.play(&"ui", -4.0)
+	if Input.is_action_just_pressed("rescue"):
+		_confirm_descend(hud.draft_cursor)
+	elif Input.is_action_just_pressed("loadout"):
+		if sim.extract_endless():
+			audio.play(&"deliver")
 
-func _draw() -> void:
-	for y in range(SIZE.y):
-		for x in range(SIZE.x):
-			var cell := Vector2i(x, y)
-			var i := index(cell)
-			if explored[i] == 0:
-				continue
-			var rect := Rect2(Vector2(cell) * CELL, Vector2(CELL, CELL))
-			var floor_palette := Color("#24404b")
-			var color := [floor_palette, Color("#554b63"), Color("#675778"), Color("#293040")][terrain[i]] as Color
-			var light := clampf(1.2 - ship.position.distance_to(center(cell)) / 225.0, 0.27, 1.0)
-			color *= light if seen[i] else 0.27
-			color.a = 1.0
-			draw_rect(rect, color)
-			if seen[i] and gas[i] > 0.02:
-				draw_rect(rect, Color(0.81, 0.70, 0.23, gas[i] * 0.78))
-	if seen[index(DOCK)]:
-		draw_circle(center(DOCK), 22, Color("#2d6470"))
-		draw_arc(center(DOCK), 22, 0, TAU, 32, Color("#83f5db"), 2, true)
-	for vent in vents:
-		if seen[index(vent)]:
-			draw_circle(center(vent), 8, Color("#f6be68"))
-	for animal in wildlife:
-		if seen[index(animal)]:
-			var point := center(animal)
-			draw_circle(point, 9, Color("#eea0cd"))
-			draw_circle(point + Vector2(5, -5), 3, Color("#fff2d8"))
-			draw_arc(point, 13, 0.3, 2.8, 18, Color("#f8c4e2"), 2, true)
-	var side := heading.orthogonal()
-	var position_now := ship.position
-	draw_colored_polygon(PackedVector2Array([position_now + heading * 16, position_now - heading * 10 + side * 9, position_now - heading * 6, position_now - heading * 10 - side * 9]), Color("#a9fff0"))
-	if cutter_clock > 0.0:
-		draw_line(position_now + heading * 16, position_now + heading * 53, Color("#ffcd77"), 2, true)
+func _confirm_descend(index: int) -> void:
+	if sim.choose_boon_and_descend(index):
+		_sync_after_layout_change(false)
+		_overlay_lock = 0.35
 
-func _on_map_draw() -> void:
-	var map: Control = $Interface/Map
-	map.draw_rect(Rect2(-5, -5, SIZE.x * 3 + 10, SIZE.y * 3 + 10), Color("#121c2a"))
-	for y in range(SIZE.y):
-		for x in range(SIZE.x):
-			var cell := Vector2i(x, y)
-			var i := index(cell)
-			if explored[i]:
-				var color := Color("#3f6876") if terrain[i] == 0 else Color("#4b435a")
-				map.draw_rect(Rect2(Vector2(cell) * 3, Vector2(3, 3)), color)
-	map.draw_circle(Vector2(DOCK) * 3 + Vector2.ONE * 1.5, 3, Color("#71dabb"))
-	map.draw_circle(ship.position / CELL * 3, 2.5, Color.WHITE)
+func _process_settlement_input() -> void:
+	if _overlay_lock > 0.0:
+		return
+	if Input.is_action_just_pressed("retry"):
+		_request_retry()
+	elif managed_by_hub and (Input.is_action_just_pressed("new_run") or Input.is_action_just_pressed("pause_run")):
+		exit_to_hub_requested.emit()
+	elif not managed_by_hub and Input.is_action_just_pressed("new_run"):
+		_start_standalone(sim.seed_value + 1)
+	elif Input.is_action_just_pressed("rescue"):
+		_primary_settlement_action()
+
+func _primary_settlement_action() -> void:
+	if not managed_by_hub:
+		_start_standalone(sim.seed_value)
+		return
+	if sim.is_endless():
+		new_endless_requested.emit()
+	elif sim.run_state == ExpeditionSim.RunState.WON and sim.config != null and sim.config.stage < CampaignCatalog.STAGE_COUNT:
+		next_mission_requested.emit(sim.config.stage + 1)
+	else:
+		retry_mission_requested.emit()
+
+func _request_retry() -> void:
+	if managed_by_hub:
+		if sim.is_endless():
+			new_endless_requested.emit()
+		else:
+			retry_mission_requested.emit()
+	else:
+		_start_standalone(sim.seed_value)
+
+func _start_standalone(seed_value: int) -> void:
+	var cfg := CampaignCatalog.mission_for_stage(1).to_run_config(sim.stats.ship_id, &"standard", {})
+	cfg.mode = &"quick"
+	cfg.seed_value = seed_value
+	cfg.allowed_ships = [&"kestrel", &"morrow", &"flint"]
+	launch(cfg, false)
+
+func _add_shake(amount: float) -> void:
+	_shake_strength = maxf(_shake_strength, amount)
+
+func _notify_finished() -> void:
+	if _finish_notified:
+		return
+	_finish_notified = true
+	_overlay_lock = maxf(_overlay_lock, 0.55)
+	if run_finished.get_connections().is_empty():
+		# Standalone F6: show local stats without writing to the player profile.
+		set_settlement({
+			"mode": sim.config.mode if sim.config != null else &"quick",
+			"won": sim.run_state == ExpeditionSim.RunState.WON,
+			"delivered": sim.final_delivered,
+			"rescued_added": 0,
+			"salvage_gained": 0,
+			"stars": CampaignCatalog.calculate_stars(
+				sim.run_state == ExpeditionSim.RunState.WON, sim.hull, sim.stats.hull_max,
+				sim.sim_time, sim.config.par_time if sim.config != null else 75.0
+			),
+		})
+	else:
+		run_finished.emit()
+
+func _on_sim_event(event: Dictionary) -> void:
+	var type: StringName = event["type"]
+	var message: String = event["message"]
+	match type:
+		&"pickup":
+			audio.play(&"pickup")
+			var full := bool(event.get("now_full", false))
+			hud.push_toast(message, HUD.AMBER if full else HUD.PINK, 3.2 if full else 2.5)
+			world_view.ring_at(sim.ship_position, HUD.PINK, 38.0)
+			world_view.burst_at(sim.ship_position, HUD.PINK, 10, 60.0)
+		&"hold_full", &"loadout_denied":
+			audio.play(&"hold_full")
+			hud.push_toast(message, HUD.AMBER)
+		&"deliver":
+			audio.play(&"deliver")
+			hud.push_toast(message, HUD.MINT, 3.4)
+			var dock_pos := sim.grid.center(sim.layout.dock)
+			world_view.ring_at(dock_pos, HUD.MINT, 70.0)
+			world_view.burst_at(dock_pos, HUD.MINT, 18, 85.0)
+		&"wall_cut":
+			audio.play(&"wall_cut", -4.0)
+			var cell: Vector2i = event["cell"]
+			world_view.burst_at(sim.grid.center(cell), HUD.AMBER, 14, 110.0)
+			_add_shake(1.2)
+		&"loadout_changed":
+			audio.play(&"loadout")
+			hud.push_toast(message, sim.stats.accent)
+		&"gas_warning":
+			audio.play(&"warning", -4.0)
+			hud.push_toast(message, HUD.CORAL, 2.8)
+		&"sonar":
+			audio.play(&"sonar", -2.0)
+		&"surge_warning":
+			audio.play(&"surge", -2.0)
+			hud.push_toast(message, HUD.AMBER, 2.6)
+		&"pod_ruptured":
+			audio.play(&"pod_pop")
+			var pos: Vector2 = event["position"]
+			world_view.burst_at(pos, CavernView.POD_COLOR, 22, 115.0)
+			world_view.ring_at(pos, CavernView.POD_COLOR, 68.0)
+			_add_shake(5.0)
+			hud.push_toast(message, HUD.CORAL, 3.0)
+		&"pod_disarmed":
+			audio.play(&"pod_safe")
+			world_view.burst_at(event["position"], CavernView.POD_CORE, 12, 55.0)
+			hud.push_toast(message, HUD.MINT, 2.4)
+		&"sector_cleared":
+			audio.play(&"victory", -3.0)
+			hud.draft_cursor = 0
+			_overlay_lock = 0.55
+		&"depth_started":
+			audio.play(&"boon")
+			hud.push_toast(message, HUD.MINT, 3.2)
+		&"victory":
+			audio.play(&"victory")
+			world_view.ring_at(sim.ship_position, HUD.MINT, 120.0)
+			world_view.burst_at(sim.ship_position, HUD.MINT, 32, 140.0)
+			_notify_finished.call_deferred()
+		&"defeat":
+			audio.play(&"defeat")
+			world_view.burst_at(sim.ship_position, HUD.CORAL, 36, 150.0)
+			_add_shake(8.0)
+			_notify_finished.call_deferred()
+		&"dock_ready", &"no_target":
+			audio.play(&"denied", -8.0)
+			hud.push_toast(message, HUD.TEXT_DIM, 2.0)
+		&"cutter_blocked":
+			hud.push_toast(message, HUD.TEXT_DIM, 1.8)

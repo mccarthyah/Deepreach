@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="WildlifeDef" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/wildlife_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = 1
+code = &"dartling"
+display_name = "Dartling"
+plural_name = "dartlings"
+behavior_note = "Skittish · flees fast approaches or cutter fire · 1 berth"
+berth_cost = 1
+skittish = true
+orbit_radius = Vector2(10, 9)
+body_radius = 6.5
+body_color = Color(0.62, 0.85, 1, 1)
+fin_color = Color(0.72, 0.93, 1, 0.75)
+eye_color = Color(0.95, 1, 1, 1)

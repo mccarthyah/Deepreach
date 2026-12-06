@@ -1,37 +1,6 @@
-[gd_scene load_steps=3 format=3]
+[gd_scene load_steps=2 format=3]
 
-[ext_resource type="Script" path="res://expedition.gd" id="1"]
+[ext_resource type="Script" path="res://main.gd" id="1"]
 
-[sub_resource type="CircleShape2D" id="Circle_ship"]
-radius = 9.0
-
-[node name="Expedition" type="Node2D"]
+[node name="DeepreachGame" type="Node"]
 script = ExtResource("1")
-
-[node name="Ship" type="CharacterBody2D" parent="."]
-motion_mode = 1
-
-[node name="Collision" type="CollisionShape2D" parent="Ship"]
-shape = SubResource("Circle_ship")
-
-[node name="Camera" type="Camera2D" parent="Ship"]
-position_smoothing_enabled = true
-position_smoothing_speed = 8.0
-
-[node name="Interface" type="CanvasLayer" parent="."]
-
-[node name="HUD" type="Label" parent="Interface"]
-offset_left = 17.0
-offset_top = 13.0
-theme_override_colors/font_outline_color = Color(0.04, 0.06, 0.1, 1)
-theme_override_constants/outline_size = 6
-theme_override_font_sizes/font_size = 16
-
-[node name="Map" type="Control" parent="Interface"]
-anchor_left = 1.0
-anchor_right = 1.0
-offset_left = -162.0
-offset_top = 19.0
-mouse_filter = 2
-
-[connection signal="draw" from="Interface/Map" to="." method="_on_map_draw"]

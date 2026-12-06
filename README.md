@@ -1,0 +1,126 @@
+# Deepreach
+
+A clean-room, modern top-down sci-fi rescue game built in **Godot 4.7.2** with typed GDScript. Pilot a survey skiff beneath the ice and basalt of the moon **Lethra**, cut shortcuts through shale and sinter, manage spreading gas and biome hazards, and bring stranded wildlife home to your persistent **Sanctuary**.
+
+> **Clean-room note:** Implementation is derived solely from `GAME_DESIGN.md`, `TECHNICAL_DESIGN.md`, `DEVELOPMENT_ROADMAP.md`, and `ACCEPTANCE_TESTS.md`. Provenance, dependency licenses and an accidental-exposure containment log are recorded in `CLEAN_ROOM.md`.
+
+## What's in the game
+
+- **Command Hub** — six keyboard/controller/mouse-friendly screens: Command, Campaign, Hangar, Sanctuary, Field Guide and Settings.
+- **6-stage Campaign** across **3 biomes**:
+  - **Lethra Sub-Ice** — frictionless **frost slicks** (low traction and coast drag).
+  - **Emberveil Rift** — **thermal surges** every 14 s (rock walls block surge heat) and burning **cinder fissures**.
+  - **Mycel Hollows** — **spore pods** that rupture into lingering gas on contact; disarm them from range with your cutter for bonus salvage.
+  - Earn up to **3 stars** per stage (complete, finish at ≥50% hull, beat par time) and salvage for upgrades.
+- **Three wildlife archetypes**:
+  - **Glowfin grazers** (1 berth) drift calmly.
+  - **Dartlings** (1 berth) flee ships approaching faster than 105 px/s or firing the cutter nearby — ease off the throttle.
+  - **Lantern grazers** (2 berths) are heavy adults that need two free berths.
+- **Hangar** — three ships (Kestrel, Morrow, Flint), six equipment modules (Aegis Baffle, Resonance Cutter, Overdrive Coils, Cargo Compressor, Dock Nanoforge), and four 3-level permanent upgrade tracks (Thrusters, Cutter, Scrubber, Plating) with live effective-stat previews.
+- **Endless Descent** — **separate progression**: base ship stats only, escalating depths, seeded **3-card boon drafts**, and a risk/reward choice after each sector: **Descend** deeper (+20% hull service) or **Extract** to bank 100% of accrued salvage (hull loss banks only 25%).
+- **Sanctuary Lagoon** — every animal you transfer at Relay Dock (even on a failed run) joins an animated bioluminescent lagoon with a deterministic name, tint, origin biome and lifetime rescue counts.
+- **Sonar pulse** — bearings to nearby wildlife and Relay Dock without revealing unexplored map cells.
+- **Safe persistent saves** — schema-1 JSON with atomic temp/backup rename, corruption quarantine, value clamping and idempotent reward settlement (`user://deepreach_profile_v1.json`; IndexedDB-backed on Web).
+
+## Run in Godot
+
+Pinned engine: **Godot `4.7.2.stable.official.ed1daf0bf`** (GL Compatibility renderer).
+
+```bash
+# Import once (optional from CLI; the editor imports automatically)
+godot --headless --path . --import
+
+# Play from the project root
+godot --path .
+# Or open project.godot in Godot 4.7.2 and press F5.
+# F6 on presentation/expedition_scene.tscn runs a standalone quick expedition without saving.
+```
+
+## Controls
+
+All controls route through Godot's `InputMap` (`InputSetup`) into a device-independent `SimCommand`.
+
+### Menus
+
+| Action | Keyboard / Mouse | Controller |
+| --- | --- | --- |
+| Navigate | Arrow keys / `WASD` / Mouse hover & click | Left stick or D-pad |
+| Confirm / Select | `Enter`, `E`, `Space`, or Left click | South button (`A` / Cross) |
+| Switch hub tab | `1`–`6`, `Q` / `Tab` | `LB` / `RB` |
+| Back to Command Hub | `Esc` | `B` / Circle |
+
+### Expedition
+
+| Action | Keyboard | Controller |
+| --- | --- | --- |
+| Fly / aim cutter | `WASD` or Arrow keys | Left stick or D-pad |
+| Board wildlife / unload at dock / confirm boon | `E` | South button (`A` / Cross) |
+| Forward cutter (hold) / disarm spore pods | `Space` | Right trigger (`RT`) or `RB` |
+| Sonar pulse | `Q` | Right-stick click (`R3`) |
+| Cycle unlocked ship (at Relay Dock, empty hold) | `Tab` | `LB` |
+| Endless: Extract & bank salvage (at boon draft) | `Tab` | `LB` |
+| Endless: Pick boon card directly | `1` / `2` / `3` | `◀ ▶` + `A` |
+| Pause / resume / abandon to hub | `Esc` | `Start` |
+| Restart mission | `R` | `X` / Square |
+| Results / Pause: Hub (or new sector in quick mode) | `N` | `Y` / Triangle |
+| Mute / unmute audio | `M` | `Back` / Select |
+
+## How an expedition works
+
+1. **Launch from Relay Dock.** Your ship lamp and forward cone reveal tunnels; explored passages stay dimly remembered in the world and on the sector chart.
+2. **Find wildlife.** Press `Q` for a sonar pulse showing bearings to animals within 22 cells. Approach within 38 px and press `E` — slowly for dartlings, and with 2 free berths for lantern grazers.
+3. **Manage gas and hazards.** Amber haze spreads from vents at 10 Hz. The HUD gas bar marks your ship's safe filter threshold — hull drains only above it. Watch the surge strip in thermal biomes and cut spore pods from range.
+4. **Cut shortcuts.** Hold `Space` to cut **brittle shale** quickly (0.25 s at 1× power) or **dense sinter** slowly (0.70 s). **Sealed bedrock** cannot be cut. New openings immediately admit gas and update visibility.
+5. **Return and unload.** Press `E` inside Relay Dock to transfer all aboard animals and repair hull per animal (default +15, cap = max hull).
+   - **Campaign:** deliver every animal to finish the stage, earn stars/salvage, and unlock the next stage.
+   - **Endless:** securing the sector opens a boon draft — pick a boon to descend deeper, or press `Tab` / `LB` to extract and bank your salvage.
+
+## Run acceptance tests
+
+The headless suite covers all Phase 1–4 checks in `ACCEPTANCE_TESTS.md`: 100-seed repeatability/reachability, 30 vs 120 FPS fixed-tick parity, gas conservation, collision, fog/minimap/sonar intel rules, biome hazards, wildlife archetypes, effective stats, save clamping/quarantine/idempotency, Command Hub flow, and full-flight autopilots on both free seeds and hazard campaign stages:
+
+```bash
+godot --headless --path . --script res://tests/run_tests.gd
+# Run selected checks:
+godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,wildlife,hazards,endless,save,hub
+```
+
+Current baseline (`f8a8219`): **23 / 23 checks passing (3,397 assertions, ~31 s, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
+
+## Play online (GitHub Pages)
+
+Live deployment: **https://mccarthyah.github.io/Deepreach/**
+
+`.github/workflows/deploy-pages.yml` builds and publishes the game with GitHub Actions (`build_type=workflow`, no `gh-pages` branch or committed binaries needed):
+
+1. Downloads the official pinned **Godot `4.7.2-stable`** Linux editor and export templates from `godotengine/godot` releases (cached by build hash) and fails fast if the engine hash differs from `4.7.2.stable.official.ed1daf0bf`.
+2. Imports resources and runs the full **23-check headless acceptance suite** — a failing test blocks deployment.
+3. Exports the official **single-threaded Web** release (`variant/thread_support=false`, which works on GitHub Pages without custom COOP/COEP headers) plus `.nojekyll`, and deploys via `actions/upload-pages-artifact` + `actions/deploy-pages`.
+
+Pushes to `main` deploy automatically once merged; pushes to `arena/6952a071-deepreach` run the full build + test + Web export validation gate. Maintainers can also run **Actions → Test & Deploy to GitHub Pages → Run workflow** on `main`. If Pages is ever reset in repository settings, set **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+
+## Build and serve the Web preview
+
+`export_presets.cfg` targets the official **single-threaded Godot 4.7.2** web runtime. Provide the editor binary and a directory containing the official 4.7.2 `index.js`, `index.wasm`, `index.audio.worklet.js`, and `index.audio.position.worklet.js`:
+
+```bash
+GODOT_BIN=/path/to/Godot_v4.7.2-stable_linux.x86_64 \
+GODOT_WEB_RUNTIME_DIR=/path/to/web-runtime \
+OUT_DIR=/tmp/deepreach-web \
+./tools/build_web_preview.sh
+
+PORT=8060 python3 tools/serve_web.py /tmp/deepreach-web
+```
+
+Then open `http://localhost:8060` (or the Arena live-preview URL for port `8060`) and click the viewport to focus keyboard/gamepad input. Build outputs and downloaded toolchains are gitignored (`/build/`, `/google_drive/`, `.godot/`).
+
+## Repository layout
+
+- `sim/` — rendering-independent generation, terrain, gas, fog, wildlife, hazards, effective `ShipStats`, `RunConfig` and fixed-tick `ExpeditionSim`
+- `meta/` — campaign missions, endless scaling, upgrade/boon catalogs, resident name forge and atomic `ProfileSave`
+- `data/` — immutable `MaterialDef`, `ShipLoadout`, `BiomeDef`, `EquipmentDef` and `WildlifeDef` resources
+- `presentation/` — world renderer (`CavernView`), instrument HUD (`HUD`), Command Hub (`MenuScreen`), lagoon (`SanctuaryView`), procedural audio (`SynthAudio`) and `expedition_scene.tscn`
+- `main.gd`, `main.tscn`, `expedition.gd` — game shell, save ownership and expedition controller
+- `tests/` — headless acceptance runner and fixtures
+- `tools/` — InputMap persistence, web export script/shell and preview server
+- `GAME_DESIGN.md`, `TECHNICAL_DESIGN.md`, `DEVELOPMENT_ROADMAP.md`, `ACCEPTANCE_TESTS.md`, `CLEAN_ROOM.md` — specification, verification log and provenance

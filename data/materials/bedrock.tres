@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="MaterialDef" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/material_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = 3
+display_name = "Sealed Bedrock"
+cuttable = false
+durability = 0.0
+base_color = Color(0.14, 0.17, 0.23, 1)
+rim_color = Color(0.22, 0.27, 0.35, 1)
+minimap_color = Color(0.16, 0.2, 0.27, 1)

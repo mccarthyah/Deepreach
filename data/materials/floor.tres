@@ -1,0 +1,13 @@
+[gd_resource type="Resource" script_class="MaterialDef" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/material_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = 0
+display_name = "Open Ice Tunnel"
+cuttable = false
+durability = 0.0
+base_color = Color(0.13, 0.235, 0.28, 1)
+rim_color = Color(0.18, 0.32, 0.37, 1)
+minimap_color = Color(0.26, 0.44, 0.5, 1)
