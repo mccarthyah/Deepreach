@@ -103,7 +103,7 @@ godot --headless --path . --script res://tests/run_tests.gd
 godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,wildlife,hazards,endless,save,hub,touch
 ```
 
-Current baseline (mobile controls update): **24 / 24 checks passing (3,452 assertions, ~37 s, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
+Current baseline (`a0b436c`): **24 / 24 checks passing (3,452 assertions, ~37 s locally / 51 s CI, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
 
 ## Play online (GitHub Pages)
 

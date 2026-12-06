@@ -61,7 +61,7 @@ For each future code or asset contribution, record the component, author or crea
 
 ## Mobile & touch controls record
 
-- 2026-12-06 (post-`289991d` on `arena/6952a071-deepreach`). Specification for touch controls, menu tap semantics, safe areas and browser orientation handling was written first into `GAME_DESIGN.md` ("Mobile & touch controls specification") and `TECHNICAL_DESIGN.md` ("Mobile & touch architecture") before code changes.
+- 2026-12-06 (commit `a0b436c` on `arena/6952a071-deepreach`). Specification for touch controls, menu tap semantics, safe areas and browser orientation handling was written first into `GAME_DESIGN.md` ("Mobile & touch controls specification") and `TECHNICAL_DESIGN.md` ("Mobile & touch architecture") before code changes.
 - Original contributions authored in this session from those repository specifications and existing Deepreach code:
   - `presentation/touch_controls.gd` and `presentation/expedition_scene.tscn` — original floating thumbstick, per-finger right-thumb button cluster, pause pill, safe-area layout solver, press/release overlay router and geometric control drawing (no imported icons or UI textures).
   - `presentation/hud.gd` — shared static `pause_regions` / `draft_regions` / `end_regions` rect builders, touch-aware hint/toast placement, and top-level viewport size sync.
