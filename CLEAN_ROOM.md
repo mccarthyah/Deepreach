@@ -36,3 +36,18 @@ For each future code or asset contribution, record the component, author or crea
   - **Fallback UI font** — `ThemeDB.fallback_font` supplied inside the Godot binary (Noto Sans, SIL Open Font License 1.1 as bundled by Godot). No font files are added to the repository.
   - **Preview server runtime** — Python 3.11 standard library (`http.server`), PSF License; no pip/npm packages installed.
 
+## Phase 2–4 complete game record
+
+- 2026-12-06 (commit `f8a8219` on `arena/6952a071-deepreach`). Specification for the Phase 2–4 expansion was first written into `GAME_DESIGN.md` ("Phase 2–4 complete game specification") and `TECHNICAL_DESIGN.md` before implementation, keeping every mechanic traceable to repository documents.
+- Original contributions authored in this session from the repository specification and prior clean-room Phase 1 code:
+  - `data/biome_def.gd`, `data/biomes/*.tres`, `data/equipment_def.gd`, `data/equipment/*.tres`, `data/wildlife_def.gd`, `data/wildlife/*.tres` — original biome, module and wildlife archetype schemas, palettes and tuning values.
+  - `sim/ship_stats.gd`, `sim/cavern_request.gd`, `sim/run_config.gd` — original immutable effective-stat composition and run/generation parameter objects.
+  - `sim/cavern_generator.gd`, `sim/cavern_layout.gd` — hazard placement on reachable clear floor and digest extensions; zero-hazard wrapper preserves Phase 1 RNG order.
+  - `sim/wildlife_state.gd`, `sim/gas_field.gd`, `sim/expedition_sim.gd`, `sim/input_setup.gd`, `sim/sim_command.gd` — dartling flee behavior, 2-berth lantern weight, frost/cinder/LOS-shielded surge/spore-pod hazards, sonar bearings without fog mutation, and `SECTOR_CLEARED` boon draft / descend / extract state machine.
+  - `meta/` (`MissionDef`, `CampaignCatalog`, `UpgradeCatalog`, `NameForge`, `ProfileSave`) — original six-stage campaign tuning/briefings, endless depth scaling, upgrade/boon tables, original sci-fi syllable name generator using FNV-1a hashing, and schema-1 atomic/quarantined/idempotent persistence. No external name lists, datasets or save templates were used.
+  - `main.gd`, `main.tscn`, `expedition.gd`, `presentation/expedition_scene.tscn` — original Command Hub ↔ Expedition composition, first-run briefing overlay and settlement handoff.
+  - `presentation/menu_screen.gd`, `presentation/sanctuary_view.gd` — original CanvasItem menu layout, lagoon rendering, keyboard/controller/mouse navigation primitives.
+  - `presentation/cavern_view.gd`, `presentation/hud.gd`, `presentation/synth_audio.gd` — extended original geometric rendering (hazard silhouettes, surge rings, sonar wave/pips, archetype bodies), HUD panels/cards, and 6 new closed-form PCM cues (`sonar`, `surge`, `pod_pop`, `pod_safe`, `boon`, `star`; 17 total streams).
+  - `tests/acceptance_suite.gd` — 9 new independent check groups (`stats`, `campaign`, `wildlife`, `hazards`, `sonar`, `endless`, `save`, `campaign_bot`, `hub`) plus updated `startup`; isolated `user://_test_*.json` files are deleted after each run.
+- No external assets, fonts, audio samples, code snippets or game files were downloaded or copied during the Phase 2–4 expansion; the pinned Godot `4.7.2.stable.official.ed1daf0bf` binary and MIT web runtime recorded above remained the only external dependencies.
+
