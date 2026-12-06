@@ -19,12 +19,65 @@ var managed_by_hub: bool = false
 var settlement: Dictionary = {}
 var draft_cursor: int = 0
 var overlay_locked: bool = false
+var touch_hint: bool = false
 var toasts: Array[Dictionary] = []
 var banner_time: float = 5.5
 var banner_title: String = ""
 var banner_body: String = ""
 var _font: Font
 var _map_snapshot: Dictionary = {}
+
+## Single source of truth for overlay button rects (drawn + touch/mouse hit-tested).
+static func pause_regions(w: float, h: float, managed_by_hub: bool, is_muted: bool) -> Array[Dictionary]:
+	var origin := Vector2((w - 500.0) * 0.5, (h - 320.0) * 0.5)
+	return [
+		{"rect": Rect2(origin + Vector2(24, 214), Vector2(216, 38)), "action": &"resume", "index": 0, "key": "Esc / E", "label": "Resume", "color": MINT},
+		{"rect": Rect2(origin + Vector2(256, 214), Vector2(220, 38)), "action": &"retry", "index": 0, "key": "R / X", "label": "Restart", "color": TEXT_MAIN},
+		{"rect": Rect2(origin + Vector2(24, 262), Vector2(300, 36)), "action": &"abandon", "index": 0, "key": "N / Y", "label": "Abandon to Command Hub" if managed_by_hub else "New sector", "color": CORAL if managed_by_hub else TEXT_MAIN},
+		{"rect": Rect2(origin + Vector2(340, 262), Vector2(136, 36)), "action": &"toggle_mute", "index": 0, "key": "M", "label": "MUTED" if is_muted else "Sound ON", "color": AMBER if is_muted else TEXT_DIM},
+	]
+
+static func draft_regions(w: float, h: float, choice_count: int, accrued_salvage: int, next_depth: int) -> Array[Dictionary]:
+	var origin := Vector2((w - 680.0) * 0.5, (h - 310.0) * 0.5)
+	var regions: Array[Dictionary] = []
+	for i in range(choice_count):
+		regions.append({
+			"rect": Rect2(origin + Vector2(24 + float(i) * 214.0, 76), Vector2(204, 150)),
+			"action": &"boon_card", "index": i, "key": str(i + 1), "label": "", "color": MINT,
+		})
+	regions.append({
+		"rect": Rect2(origin + Vector2(24, 242), Vector2(244, 48)),
+		"action": &"extract", "index": 0, "key": "Tab / LB", "label": "Extract · bank %d◆" % accrued_salvage, "color": AMBER,
+	})
+	regions.append({
+		"rect": Rect2(origin + Vector2(284, 242), Vector2(372, 48)),
+		"action": &"descend", "index": 0, "key": "E / A", "label": "Install boon & Descend to Depth %d" % next_depth, "color": MINT,
+	})
+	return regions
+
+static func end_regions(w: float, h: float, managed_by_hub: bool, is_endless: bool, won: bool, has_next_stage: bool) -> Array[Dictionary]:
+	var origin := Vector2((w - 560.0) * 0.5, (h - 348.0) * 0.5)
+	var y := 272.0
+	if not managed_by_hub:
+		return [
+			{"rect": Rect2(origin + Vector2(26, y), Vector2(246, 54)), "action": &"retry", "index": 0, "key": "R / X", "label": "Retry same seed", "color": MINT},
+			{"rect": Rect2(origin + Vector2(288, y), Vector2(246, 54)), "action": &"abandon", "index": 0, "key": "N / Y", "label": "New seed", "color": AMBER},
+		]
+	if is_endless:
+		return [
+			{"rect": Rect2(origin + Vector2(26, y), Vector2(246, 54)), "action": &"retry", "index": 0, "key": "R / E / A", "label": "New Endless run", "color": MINT},
+			{"rect": Rect2(origin + Vector2(288, y), Vector2(246, 54)), "action": &"hub", "index": 0, "key": "N / Esc", "label": "Command Hub", "color": AMBER},
+		]
+	if won and has_next_stage:
+		return [
+			{"rect": Rect2(origin + Vector2(26, y), Vector2(160, 54)), "action": &"primary", "index": 0, "key": "E / A", "label": "Next mission", "color": MINT},
+			{"rect": Rect2(origin + Vector2(198, y), Vector2(160, 54)), "action": &"retry", "index": 0, "key": "R / X", "label": "Replay", "color": TEXT_MAIN},
+			{"rect": Rect2(origin + Vector2(370, y), Vector2(164, 54)), "action": &"hub", "index": 0, "key": "N / Esc", "label": "Command Hub", "color": AMBER},
+		]
+	return [
+		{"rect": Rect2(origin + Vector2(26, y), Vector2(246, 54)), "action": &"retry", "index": 0, "key": "R / E / A", "label": "Replay mission", "color": MINT},
+		{"rect": Rect2(origin + Vector2(288, y), Vector2(246, 54)), "action": &"hub", "index": 0, "key": "N / Esc", "label": "Command Hub", "color": AMBER},
+	]
 
 static func build_minimap_snapshot(simulation: ExpeditionSim) -> Dictionary:
 	var cells := PackedByteArray()
@@ -46,7 +99,14 @@ static func build_minimap_snapshot(simulation: ExpeditionSim) -> Dictionary:
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
 	_font = ThemeDB.fallback_font
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_sync_viewport_size()
+	get_viewport().size_changed.connect(_sync_viewport_size)
+
+func _sync_viewport_size() -> void:
+	var vp := get_viewport_rect().size
+	if vp.x > 0.0 and vp.y > 0.0 and size != vp:
+		set_deferred(&"size", vp)
 
 func bind_simulation(simulation: ExpeditionSim, reset_transients: bool = true) -> void:
 	sim = simulation
@@ -97,15 +157,17 @@ func _process(delta: float) -> void:
 func _draw() -> void:
 	if sim == null or _font == null:
 		return
-	var w := size.x
-	var h := size.y
+	var dims := size if size.x > 0.0 and size.y > 0.0 else get_viewport_rect().size
+	var w := dims.x
+	var h := dims.y
 	_draw_status_panel(Rect2(16, 14, 424, 104))
 	if sim.layout.thermal_surges:
 		_draw_surge_strip(Rect2(16, 123, 424, 14))
 	_draw_mission_panel(Rect2(452, 14, 268, 104))
 	_draw_minimap_panel(Rect2(w - 224, 14, 208, 184))
 	_draw_dock_bearing(Rect2(w - 224, 204, 208, 30))
-	_draw_controls_hint(Vector2(16, h - 14))
+	if not touch_hint:
+		_draw_controls_hint(Vector2(16, h - 14))
 	_draw_toasts(w, h)
 	_draw_context_prompt(w, h)
 	if banner_time > 0.0 and sim.run_state == ExpeditionSim.RunState.ACTIVE and not sim.paused:
@@ -291,7 +353,8 @@ func _draw_toasts(w: float, h: float) -> void:
 		var col: Color = toast["color"]
 		col.a = alpha
 		var width := _font.get_string_size(text, HORIZONTAL_ALIGNMENT_LEFT, -1, 13).x + 32.0
-		var rect := Rect2(Vector2((w - width) * 0.5, h - 122.0 - float(i) * 30.0), Vector2(width, 24.0))
+		var center_x := w * (0.53 if touch_hint else 0.5)
+		var rect := Rect2(Vector2(center_x - width * 0.5, h - 122.0 - float(i) * 30.0), Vector2(width, 24.0))
 		draw_rect(rect, Color(0.03, 0.06, 0.09, 0.88 * alpha))
 		draw_rect(Rect2(rect.position, Vector2(3, rect.size.y)), col)
 		_text(rect.position + Vector2(14, 16.5), text, 13, col)
@@ -342,13 +405,13 @@ func _draw_pause_overlay(w: float, h: float) -> void:
 
 	if sim.layout.thermal_surges or sim.biome.spore_pod_count > 0 or sim.biome.frost_slick_count > 0:
 		_text(rect.position + Vector2(24, 182), "Hazards: %s" % sim.biome.hazard_summary, 11, AMBER)
-	_text(rect.position + Vector2(24, 222), "[Esc / E / A]  Resume", 13, MINT)
-	_text(rect.position + Vector2(250, 222), "[R / X]  Restart", 13, TEXT_MAIN)
-	if managed_by_hub:
-		_text(rect.position + Vector2(24, 252), "[N / Y]  Abandon to Command Hub (no rewards)", 12, CORAL)
-	else:
-		_text(rect.position + Vector2(24, 252), "[N / Y]  New sector", 12, TEXT_MAIN)
-	_text(rect.position + Vector2(24, 286), "[M / Back]  Sound: %s" % ("MUTED" if muted else "ON"), 11, TEXT_DIM)
+	for region in pause_regions(w, h, managed_by_hub, muted):
+		var r_rect: Rect2 = region["rect"]
+		var col: Color = region["color"]
+		draw_rect(r_rect, Color(0.08, 0.15, 0.20, 0.95))
+		draw_rect(r_rect, col * Color(1, 1, 1, 0.75), false, 1.2)
+		_text(r_rect.position + Vector2(10, 23), String(region["key"]), 11, col)
+		_text(Vector2(r_rect.end.x - 10, r_rect.position.y + 23), String(region["label"]), 12, TEXT_MAIN, HORIZONTAL_ALIGNMENT_RIGHT)
 
 func _draw_boon_draft(w: float, h: float) -> void:
 	draw_rect(Rect2(0, 0, w, h), Color(0.015, 0.03, 0.05, 0.78))
@@ -374,8 +437,18 @@ func _draw_boon_draft(w: float, h: float) -> void:
 		for l in range(lines.size()):
 			_text(card.position + Vector2(14, 102 + float(l) * 18.0), lines[l], 12, AMBER if selected else TEXT_MAIN)
 
-	_text(rect.position + Vector2(24, 260), "[◀ ▶ / 1-3]  Select      [E / A / Enter]  Install & Descend to Depth %d" % (sim.config.depth + 1), 13, MINT)
-	_text(rect.position + Vector2(24, 288), "[Tab / LB]  Extract & bank %d salvage (ends run safely)" % sim.config.endless_accrued_salvage, 12, AMBER)
+	var regions := draft_regions(w, h, sim.boon_choices.size(), sim.config.endless_accrued_salvage, sim.config.depth + 1)
+	for region in regions:
+		if region["action"] == &"boon_card":
+			if int(region["index"]) == draft_cursor:
+				_text((region["rect"] as Rect2).position + Vector2(52, 24), "TAP AGAIN TO INSTALL" if touch_hint else "SELECTED", 9, MINT)
+			continue
+		var r_rect: Rect2 = region["rect"]
+		var col: Color = region["color"]
+		draw_rect(r_rect, Color(0.08, 0.16, 0.20, 0.96))
+		draw_rect(r_rect, col, false, 1.5)
+		_text(r_rect.position + Vector2(12, 19), String(region["key"]), 10, col)
+		_text(r_rect.position + Vector2(12, 37), String(region["label"]), 13, TEXT_MAIN)
 
 func _draw_end_overlay(w: float, h: float) -> void:
 	draw_rect(Rect2(0, 0, w, h), Color(0.015, 0.03, 0.05, 0.78))
@@ -450,21 +523,9 @@ func _draw_end_overlay(w: float, h: float) -> void:
 	else:
 		_text(rect.position + Vector2(26, y_note), "Settling expedition log…", 11, TEXT_DIM)
 
-	var y_buttons := rect.size.y - 76.0
-	if managed_by_hub:
-		if is_endless:
-			_key_card(Rect2(rect.position + Vector2(26, y_buttons), Vector2(246, 54)), "R / E / A", "New Endless run", MINT)
-			_key_card(Rect2(rect.position + Vector2(288, y_buttons), Vector2(246, 54)), "N / Esc", "Command Hub", AMBER)
-		elif won and sim.config != null and sim.config.stage < CampaignCatalog.STAGE_COUNT:
-			_key_card(Rect2(rect.position + Vector2(26, y_buttons), Vector2(160, 54)), "E / A", "Next mission", MINT)
-			_key_card(Rect2(rect.position + Vector2(198, y_buttons), Vector2(160, 54)), "R / X", "Replay", TEXT_MAIN)
-			_key_card(Rect2(rect.position + Vector2(370, y_buttons), Vector2(164, 54)), "N / Esc", "Hub", AMBER)
-		else:
-			_key_card(Rect2(rect.position + Vector2(26, y_buttons), Vector2(246, 54)), "R / E / A", "Replay mission", MINT)
-			_key_card(Rect2(rect.position + Vector2(288, y_buttons), Vector2(246, 54)), "N / Esc", "Command Hub", AMBER)
-	else:
-		_key_card(Rect2(rect.position + Vector2(26, y_buttons), Vector2(246, 54)), "R / X", "Retry same seed", MINT)
-		_key_card(Rect2(rect.position + Vector2(288, y_buttons), Vector2(246, 54)), "N / Y", "New seed", AMBER)
+	var has_next := sim.config != null and sim.config.stage < CampaignCatalog.STAGE_COUNT
+	for region in end_regions(w, h, managed_by_hub, is_endless, won, has_next):
+		_key_card(region["rect"], String(region["key"]), String(region["label"]), region["color"])
 
 	if overlay_locked:
 		_text(Vector2(rect.end.x - 26, rect.position.y + 20), "…", 12, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)

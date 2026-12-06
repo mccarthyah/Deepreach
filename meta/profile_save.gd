@@ -31,7 +31,10 @@ static func defaults() -> Dictionary:
 		"sanctuary": [],
 		"sanctuary_totals": {"by_biome": {}, "by_archetype": {}},
 		"endless": {"best_depth": 0, "best_score": 0, "runs": 0, "total_extracted": 0},
-		"settings": {"volume": 0.8, "muted": false, "screen_shake": true, "seen_intro": false},
+		"settings": {
+			"volume": 0.8, "muted": false, "screen_shake": true,
+			"touch_mode": "auto", "touch_scale": 1.25, "seen_intro": false,
+		},
 	}
 
 func next_run_serial() -> int:
@@ -228,10 +231,16 @@ func _sanitize(input: Dictionary) -> Dictionary:
 	var raw_settings: Variant = input.get("settings", {})
 	if raw_settings is Dictionary:
 		var s := raw_settings as Dictionary
+		var touch_mode := String(s.get("touch_mode", "auto")).to_lower()
+		if not touch_mode in ["auto", "on", "off"]:
+			touch_mode = "auto"
+		var raw_scale := snappedf(clampf(float(s.get("touch_scale", 1.25)), 1.0, 1.5), 0.25)
 		clean["settings"] = {
 			"volume": clampf(float(s.get("volume", 0.8)), 0.0, 1.0),
 			"muted": bool(s.get("muted", false)),
 			"screen_shake": bool(s.get("screen_shake", true)),
+			"touch_mode": touch_mode,
+			"touch_scale": raw_scale,
 			"seen_intro": bool(s.get("seen_intro", false)),
 		}
 	return clean

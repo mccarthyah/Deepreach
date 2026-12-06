@@ -9,6 +9,7 @@ signal exit_to_hub_requested()
 signal retry_mission_requested()
 signal next_mission_requested(stage: int)
 signal new_endless_requested()
+signal mute_toggled(is_muted: bool)
 
 @export var standalone_seed: int = GameRules.DEFAULT_SEED
 
@@ -18,6 +19,8 @@ var defer_standalone: bool = false
 var master_volume: float = 0.8
 var screen_shake: bool = true
 var muted: bool = false
+var touch_mode: String = "auto"
+var touch_scale: float = 1.25
 
 var _overlay_lock: float = 0.0
 var _finish_notified: bool = false
@@ -28,11 +31,13 @@ var _visual_rng := RandomNumberGenerator.new()
 @onready var camera: Camera2D = $Camera
 @onready var world_view: CavernView = $WorldView
 @onready var hud: HUD = $Interface/HUD
+@onready var touch_controls: TouchControls = $Interface/TouchControls
 @onready var audio: SynthAudio = $Audio
 
 func _ready() -> void:
 	_visual_rng.randomize()
 	InputSetup.ensure_actions()
+	touch_controls.overlay_action.connect(_on_touch_overlay_action)
 	if not GameRules.engine_matches_pin():
 		push_warning("Deepreach baseline is pinned to %s; running on %s" % [GameRules.ENGINE_PIN, GameRules.engine_string()])
 	if sim == null and not defer_standalone:
@@ -53,6 +58,10 @@ func launch(cfg: RunConfig, from_hub: bool = true) -> void:
 	_overlay_lock = 0.25
 	hud.managed_by_hub = from_hub
 	hud.muted = muted
+	touch_controls.managed_by_hub = from_hub
+	touch_controls.mode = touch_mode
+	touch_controls.ui_scale = touch_scale
+	touch_controls.muted = muted
 	audio.set_master_volume(master_volume)
 	audio.set_muted(muted)
 	_sync_after_layout_change(true)
@@ -64,18 +73,31 @@ func set_settlement(summary: Dictionary) -> void:
 	if int(summary.get("new_stars", 0)) > 0 or (bool(summary.get("won", false)) and not bool(summary.get("mode", &"") == &"endless")):
 		audio.play(&"star", -2.0)
 
-func apply_audio_settings(volume: float, is_muted: bool) -> void:
+func apply_audio_settings(volume: float, is_muted: bool, notify_hub: bool = false) -> void:
 	master_volume = clampf(volume, 0.0, 1.0)
 	muted = is_muted
 	audio.set_master_volume(master_volume)
 	audio.set_muted(muted)
 	hud.muted = muted
+	if touch_controls != null:
+		touch_controls.muted = muted
+	if notify_hub:
+		mute_toggled.emit(muted)
+
+func apply_touch_settings(mode_setting: String, scale_value: float) -> void:
+	touch_mode = mode_setting if mode_setting in ["auto", "on", "off"] else "auto"
+	touch_scale = snappedf(clampf(scale_value, 1.0, 1.5), 0.25)
+	if touch_controls != null:
+		touch_controls.mode = touch_mode
+		touch_controls.ui_scale = touch_scale
+		touch_controls.cancel_all()
 
 func _sync_after_layout_change(reset_transients: bool) -> void:
 	if reset_transients:
 		world_view.clear_transients()
 	world_view.bind_simulation(sim)
 	hud.bind_simulation(sim, reset_transients)
+	touch_controls.bind_simulation(sim)
 	ship_body.position = sim.ship_position
 	ship_body.velocity = Vector2.ZERO
 	camera.position = sim.ship_position
@@ -87,7 +109,7 @@ func _physics_process(delta: float) -> void:
 	if sim == null:
 		return
 	if Input.is_action_just_pressed("mute_audio"):
-		apply_audio_settings(master_volume, not muted)
+		apply_audio_settings(master_volume, not muted, true)
 		hud.push_toast("Audio muted" if muted else "Audio enabled", HUD.TEXT_DIM, 1.6)
 
 	match sim.run_state:
@@ -105,11 +127,13 @@ func _physics_process(delta: float) -> void:
 		return
 	if Input.is_action_just_pressed("pause_run"):
 		sim.set_paused(not sim.paused)
+		touch_controls.cancel_all()
 		audio.play(&"ui", -6.0)
 
 	if sim.paused:
 		if Input.is_action_just_pressed("rescue"):
 			sim.set_paused(false)
+			touch_controls.cancel_all()
 		elif Input.is_action_just_pressed("new_run"):
 			if managed_by_hub:
 				exit_to_hub_requested.emit()
@@ -118,7 +142,7 @@ func _physics_process(delta: float) -> void:
 		audio.set_cutter_active(false)
 		return
 
-	var command := InputSetup.read_command()
+	var command := touch_controls.merge_command(InputSetup.read_command())
 	sim.advance_frame(delta, command)
 	ship_body.position = sim.ship_position
 	ship_body.velocity = sim.ship_velocity
@@ -129,6 +153,10 @@ func _process(delta: float) -> void:
 		return
 	_overlay_lock = maxf(0.0, _overlay_lock - maxf(delta, GameRules.SIM_DT))
 	hud.overlay_locked = _overlay_lock > 0.0
+	hud.touch_hint = touch_controls.active
+	touch_controls.overlay_locked = _overlay_lock > 0.0
+	touch_controls.draft_cursor = hud.draft_cursor
+	touch_controls.muted = muted
 	var lookahead := sim.heading * 26.0 + sim.ship_velocity * 0.16
 	camera.position = sim.ship_position + lookahead
 	_shake_strength = move_toward(_shake_strength, 0.0, delta * 16.0)
@@ -202,6 +230,46 @@ func _primary_settlement_action() -> void:
 		next_mission_requested.emit(sim.config.stage + 1)
 	else:
 		retry_mission_requested.emit()
+
+## Unified handler for touch taps and mouse clicks on gameplay/overlay buttons.
+func _on_touch_overlay_action(action: StringName, index: int) -> void:
+	if sim == null:
+		return
+	if action == &"pause_toggle":
+		if sim.run_state == ExpeditionSim.RunState.ACTIVE:
+			sim.set_paused(not sim.paused)
+			touch_controls.cancel_all()
+			audio.play(&"ui", -6.0)
+		return
+	if _overlay_lock > 0.0:
+		return
+	match action:
+		&"resume":
+			sim.set_paused(false)
+			touch_controls.cancel_all()
+			audio.play(&"ui", -6.0)
+		&"retry":
+			_request_retry()
+		&"abandon", &"hub":
+			if managed_by_hub:
+				exit_to_hub_requested.emit()
+			else:
+				_start_standalone(sim.seed_value + 1)
+		&"primary":
+			_primary_settlement_action()
+		&"toggle_mute":
+			apply_audio_settings(master_volume, not muted, true)
+		&"boon_card":
+			if hud.draft_cursor == index:
+				_confirm_descend(index)
+			else:
+				hud.draft_cursor = index
+				audio.play(&"ui", -4.0)
+		&"descend":
+			_confirm_descend(hud.draft_cursor)
+		&"extract":
+			if sim.extract_endless():
+				audio.play(&"deliver")
 
 func _request_retry() -> void:
 	if managed_by_hub:

@@ -1,5 +1,7 @@
 extends SceneTree
 ## Persists default InputMap bindings and fixed physics tick rate to project.godot.
+## Note: ProjectSettings.save() omits keys equal to engine defaults; if editing
+## manually, keep window/stretch/aspect="keep" and physics_ticks_per_second=60 explicit.
 ## Run with: godot --headless --path . --script res://tools/configure_inputmap.gd
 
 func _initialize() -> void:
@@ -13,6 +15,9 @@ func _initialize() -> void:
 		})
 	ProjectSettings.set_setting("physics/common/physics_ticks_per_second", GameRules.SIM_HZ)
 	ProjectSettings.set_setting("display/window/stretch/aspect", "keep")
+	ProjectSettings.set_setting("display/window/handheld/orientation", int(DisplayServer.SCREEN_SENSOR_LANDSCAPE))
+	ProjectSettings.set_setting("input_devices/pointing/emulate_mouse_from_touch", false)
+	ProjectSettings.set_setting("input_devices/pointing/emulate_touch_from_mouse", false)
 	ProjectSettings.set_setting("application/config/version", "0.3.0")
 	var err := ProjectSettings.save()
 	if err != OK:
