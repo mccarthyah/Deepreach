@@ -97,7 +97,7 @@ Live deployment: **https://mccarthyah.github.io/Deepreach/**
 2. Imports resources and runs the full **23-check headless acceptance suite** — a failing test blocks deployment.
 3. Exports the official **single-threaded Web** release (`variant/thread_support=false`, which works on GitHub Pages without custom COOP/COEP headers) plus `.nojekyll`, and deploys via `actions/upload-pages-artifact` + `actions/deploy-pages`.
 
-Pushes to `main` (and the session branch `arena/6952a071-deepreach`) deploy automatically; maintainers can also run **Actions → Test & Deploy to GitHub Pages → Run workflow** on `main`. If Pages is ever reset in repository settings, set **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+Pushes to `main` deploy automatically once merged; pushes to `arena/6952a071-deepreach` run the full build + test + Web export validation gate. Maintainers can also run **Actions → Test & Deploy to GitHub Pages → Run workflow** on `main`. If Pages is ever reset in repository settings, set **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 
 ## Build and serve the Web preview
 

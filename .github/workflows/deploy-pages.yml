@@ -66,7 +66,7 @@ jobs:
           test "$ACTUAL" = "$GODOT_BUILD_PIN"
           TPL_VERSION="$(cat "$HOME/.local/share/godot/export_templates/$GODOT_VERSION_DIR/version.txt")"
           echo "Templates: $TPL_VERSION"
-          echo "$TPL_VERSION" | grep -q "4.7.2.stable.official"
+          test "$TPL_VERSION" = "$GODOT_VERSION_DIR"
           test -f "$HOME/.local/share/godot/export_templates/$GODOT_VERSION_DIR/web_nothreads_release.zip"
 
       - name: Import project resources
@@ -97,6 +97,9 @@ jobs:
 
   deploy:
     needs: build-and-test
+    # main is allowed by the github-pages environment policy; branch pushes
+    # still run full build + acceptance tests + Web export validation.
+    if: github.ref == 'refs/heads/main' || github.event_name == 'workflow_dispatch'
     runs-on: ubuntu-latest
     environment:
       name: github-pages
