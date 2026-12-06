@@ -1,11 +1,28 @@
+class_name ExpeditionController
 extends Node2D
-## Scene controller: translates InputMap actions into SimCommand snapshots,
-## advances the rendering-independent ExpeditionSim on physics ticks, and
-## routes simulation events to world visuals, HUD and synthesized audio.
+## Scene controller for one expedition (or multi-depth Endless run).
+## Managed by DeepreachGame when launched from the Command Hub; also runnable
+## standalone with F6 on presentation/expedition_scene.tscn without touching saves.
 
-@export var initial_seed: int = GameRules.DEFAULT_SEED
+signal run_finished()
+signal exit_to_hub_requested()
+signal retry_mission_requested()
+signal next_mission_requested(stage: int)
+signal new_endless_requested()
+
+@export var standalone_seed: int = GameRules.DEFAULT_SEED
 
 var sim: ExpeditionSim
+var managed_by_hub: bool = false
+var defer_standalone: bool = false
+var master_volume: float = 0.8
+var screen_shake: bool = true
+var muted: bool = false
+
+var _overlay_lock: float = 0.0
+var _finish_notified: bool = false
+var _shake_strength: float = 0.0
+var _visual_rng := RandomNumberGenerator.new()
 
 @onready var ship_body: CharacterBody2D = $Ship
 @onready var camera: Camera2D = $Camera
@@ -14,62 +31,217 @@ var sim: ExpeditionSim
 @onready var audio: SynthAudio = $Audio
 
 func _ready() -> void:
+	_visual_rng.randomize()
 	InputSetup.ensure_actions()
 	if not GameRules.engine_matches_pin():
-		push_warning(
-			"Deepreach deterministic baseline is pinned to %s; running on %s" % [
-				GameRules.ENGINE_PIN, GameRules.engine_string()
-			]
-		)
-	sim = ExpeditionSim.new()
-	sim.event_emitted.connect(_on_sim_event)
-	_start_seed(initial_seed)
+		push_warning("Deepreach baseline is pinned to %s; running on %s" % [GameRules.ENGINE_PIN, GameRules.engine_string()])
+	if sim == null and not defer_standalone:
+		# Standalone F6 launch: quick mode, Stage 1 terrain, all ships available.
+		var cfg := CampaignCatalog.mission_for_stage(1).to_run_config(&"kestrel", &"standard", {})
+		cfg.mode = &"quick"
+		cfg.seed_value = standalone_seed
+		cfg.allowed_ships = [&"kestrel", &"morrow", &"flint"]
+		launch(cfg, false)
 
-func _start_seed(seed_value: int) -> void:
-	sim.start_new(seed_value)
-	world_view.clear_transients()
+func launch(cfg: RunConfig, from_hub: bool = true) -> void:
+	managed_by_hub = from_hub
+	if sim == null:
+		sim = ExpeditionSim.new()
+		sim.event_emitted.connect(_on_sim_event)
+	sim.configure_run(cfg)
+	_finish_notified = false
+	_overlay_lock = 0.25
+	hud.managed_by_hub = from_hub
+	hud.muted = muted
+	audio.set_master_volume(master_volume)
+	audio.set_muted(muted)
+	_sync_after_layout_change(true)
+	hud.push_toast("%s · %s" % [sim.biome.display_name, cfg.mission_title], HUD.MINT, 3.4)
+
+func set_settlement(summary: Dictionary) -> void:
+	hud.settlement = summary
+	_overlay_lock = maxf(_overlay_lock, 0.45)
+	if int(summary.get("new_stars", 0)) > 0 or (bool(summary.get("won", false)) and not bool(summary.get("mode", &"") == &"endless")):
+		audio.play(&"star", -2.0)
+
+func apply_audio_settings(volume: float, is_muted: bool) -> void:
+	master_volume = clampf(volume, 0.0, 1.0)
+	muted = is_muted
+	audio.set_master_volume(master_volume)
+	audio.set_muted(muted)
+	hud.muted = muted
+
+func _sync_after_layout_change(reset_transients: bool) -> void:
+	if reset_transients:
+		world_view.clear_transients()
 	world_view.bind_simulation(sim)
-	hud.bind_simulation(sim)
+	hud.bind_simulation(sim, reset_transients)
 	ship_body.position = sim.ship_position
 	ship_body.velocity = Vector2.ZERO
 	camera.position = sim.ship_position
+	camera.offset = Vector2.ZERO
 	camera.reset_smoothing()
 	audio.set_cutter_active(false)
-	hud.push_toast("Relay Dock online · seed %d" % seed_value, HUD.MINT, 3.0)
 
 func _physics_process(delta: float) -> void:
 	if sim == null:
 		return
 	if Input.is_action_just_pressed("mute_audio"):
-		audio.set_muted(not audio.muted)
-		hud.muted = audio.muted
-		hud.push_toast("Audio muted" if audio.muted else "Audio enabled", HUD.TEXT_DIM, 1.6)
+		apply_audio_settings(master_volume, not muted)
+		hud.push_toast("Audio muted" if muted else "Audio enabled", HUD.TEXT_DIM, 1.6)
+
+	match sim.run_state:
+		ExpeditionSim.RunState.SECTOR_CLEARED:
+			_process_boon_draft_input()
+			audio.set_cutter_active(false)
+			return
+		ExpeditionSim.RunState.WON, ExpeditionSim.RunState.LOST:
+			_process_settlement_input()
+			audio.set_cutter_active(false)
+			return
+
 	if Input.is_action_just_pressed("retry"):
-		_start_seed(sim.seed_value)
+		_request_retry()
 		return
-	if Input.is_action_just_pressed("new_run"):
-		_start_seed(sim.seed_value + 1)
-		return
-	if Input.is_action_just_pressed("pause_run") and sim.run_state == ExpeditionSim.RunState.ACTIVE:
+	if Input.is_action_just_pressed("pause_run"):
 		sim.set_paused(not sim.paused)
 		audio.play(&"ui", -6.0)
 
-	if not sim.paused and sim.run_state == ExpeditionSim.RunState.ACTIVE:
-		var command := InputSetup.read_command()
-		sim.advance_frame(delta, command)
+	if sim.paused:
+		if Input.is_action_just_pressed("rescue"):
+			sim.set_paused(false)
+		elif Input.is_action_just_pressed("new_run"):
+			if managed_by_hub:
+				exit_to_hub_requested.emit()
+			else:
+				_start_standalone(sim.seed_value + 1)
+		audio.set_cutter_active(false)
+		return
 
-	# Mirror the deterministic grid-resolved motion onto the scene body.
+	var command := InputSetup.read_command()
+	sim.advance_frame(delta, command)
 	ship_body.position = sim.ship_position
 	ship_body.velocity = sim.ship_velocity
-	audio.set_cutter_active(
-		sim.cutter_active and not sim.paused and sim.run_state == ExpeditionSim.RunState.ACTIVE
-	)
+	audio.set_cutter_active(sim.cutter_active and sim.run_state == ExpeditionSim.RunState.ACTIVE)
 
-func _process(_delta: float) -> void:
+func _process(delta: float) -> void:
 	if sim == null:
 		return
+	_overlay_lock = maxf(0.0, _overlay_lock - maxf(delta, GameRules.SIM_DT))
+	hud.overlay_locked = _overlay_lock > 0.0
 	var lookahead := sim.heading * 26.0 + sim.ship_velocity * 0.16
 	camera.position = sim.ship_position + lookahead
+	_shake_strength = move_toward(_shake_strength, 0.0, delta * 16.0)
+	if screen_shake and _shake_strength > 0.05:
+		camera.offset = Vector2(
+			_visual_rng.randf_range(-1.0, 1.0), _visual_rng.randf_range(-1.0, 1.0)
+		) * _shake_strength
+	else:
+		camera.offset = Vector2.ZERO
+
+func _unhandled_input(event: InputEvent) -> void:
+	if sim == null or _overlay_lock > 0.0:
+		return
+	if sim.run_state == ExpeditionSim.RunState.SECTOR_CLEARED and event is InputEventKey:
+		var key_event := event as InputEventKey
+		if key_event.pressed and not key_event.echo:
+			match key_event.physical_keycode:
+				KEY_1:
+					_confirm_descend(0)
+				KEY_2:
+					_confirm_descend(1)
+				KEY_3:
+					_confirm_descend(2)
+				KEY_ENTER, KEY_KP_ENTER:
+					_confirm_descend(hud.draft_cursor)
+	elif (sim.run_state == ExpeditionSim.RunState.WON or sim.run_state == ExpeditionSim.RunState.LOST) and event is InputEventKey:
+		var key_event := event as InputEventKey
+		if key_event.pressed and not key_event.echo and (key_event.physical_keycode == KEY_ENTER or key_event.physical_keycode == KEY_KP_ENTER):
+			_primary_settlement_action()
+
+func _process_boon_draft_input() -> void:
+	if _overlay_lock > 0.0:
+		return
+	var count := maxi(1, sim.boon_choices.size())
+	if Input.is_action_just_pressed("ui_right"):
+		hud.draft_cursor = (hud.draft_cursor + 1) % count
+		audio.play(&"ui", -4.0)
+	elif Input.is_action_just_pressed("ui_left"):
+		hud.draft_cursor = (hud.draft_cursor - 1 + count) % count
+		audio.play(&"ui", -4.0)
+	if Input.is_action_just_pressed("rescue"):
+		_confirm_descend(hud.draft_cursor)
+	elif Input.is_action_just_pressed("loadout"):
+		if sim.extract_endless():
+			audio.play(&"deliver")
+
+func _confirm_descend(index: int) -> void:
+	if sim.choose_boon_and_descend(index):
+		_sync_after_layout_change(false)
+		_overlay_lock = 0.35
+
+func _process_settlement_input() -> void:
+	if _overlay_lock > 0.0:
+		return
+	if Input.is_action_just_pressed("retry"):
+		_request_retry()
+	elif managed_by_hub and (Input.is_action_just_pressed("new_run") or Input.is_action_just_pressed("pause_run")):
+		exit_to_hub_requested.emit()
+	elif not managed_by_hub and Input.is_action_just_pressed("new_run"):
+		_start_standalone(sim.seed_value + 1)
+	elif Input.is_action_just_pressed("rescue"):
+		_primary_settlement_action()
+
+func _primary_settlement_action() -> void:
+	if not managed_by_hub:
+		_start_standalone(sim.seed_value)
+		return
+	if sim.is_endless():
+		new_endless_requested.emit()
+	elif sim.run_state == ExpeditionSim.RunState.WON and sim.config != null and sim.config.stage < CampaignCatalog.STAGE_COUNT:
+		next_mission_requested.emit(sim.config.stage + 1)
+	else:
+		retry_mission_requested.emit()
+
+func _request_retry() -> void:
+	if managed_by_hub:
+		if sim.is_endless():
+			new_endless_requested.emit()
+		else:
+			retry_mission_requested.emit()
+	else:
+		_start_standalone(sim.seed_value)
+
+func _start_standalone(seed_value: int) -> void:
+	var cfg := CampaignCatalog.mission_for_stage(1).to_run_config(sim.stats.ship_id, &"standard", {})
+	cfg.mode = &"quick"
+	cfg.seed_value = seed_value
+	cfg.allowed_ships = [&"kestrel", &"morrow", &"flint"]
+	launch(cfg, false)
+
+func _add_shake(amount: float) -> void:
+	_shake_strength = maxf(_shake_strength, amount)
+
+func _notify_finished() -> void:
+	if _finish_notified:
+		return
+	_finish_notified = true
+	_overlay_lock = maxf(_overlay_lock, 0.55)
+	if run_finished.get_connections().is_empty():
+		# Standalone F6: show local stats without writing to the player profile.
+		set_settlement({
+			"mode": sim.config.mode if sim.config != null else &"quick",
+			"won": sim.run_state == ExpeditionSim.RunState.WON,
+			"delivered": sim.final_delivered,
+			"rescued_added": 0,
+			"salvage_gained": 0,
+			"stars": CampaignCatalog.calculate_stars(
+				sim.run_state == ExpeditionSim.RunState.WON, sim.hull, sim.stats.hull_max,
+				sim.sim_time, sim.config.par_time if sim.config != null else 75.0
+			),
+		})
+	else:
+		run_finished.emit()
 
 func _on_sim_event(event: Dictionary) -> void:
 	var type: StringName = event["type"]
@@ -78,7 +250,7 @@ func _on_sim_event(event: Dictionary) -> void:
 		&"pickup":
 			audio.play(&"pickup")
 			var full := bool(event.get("now_full", false))
-			hud.push_toast(message, HUD.AMBER if full else HUD.PINK, 3.4 if full else 2.6)
+			hud.push_toast(message, HUD.AMBER if full else HUD.PINK, 3.2 if full else 2.5)
 			world_view.ring_at(sim.ship_position, HUD.PINK, 38.0)
 			world_view.burst_at(sim.ship_position, HUD.PINK, 10, 60.0)
 		&"hold_full", &"loadout_denied":
@@ -86,7 +258,7 @@ func _on_sim_event(event: Dictionary) -> void:
 			hud.push_toast(message, HUD.AMBER)
 		&"deliver":
 			audio.play(&"deliver")
-			hud.push_toast(message, HUD.MINT, 3.6)
+			hud.push_toast(message, HUD.MINT, 3.4)
 			var dock_pos := sim.grid.center(sim.layout.dock)
 			world_view.ring_at(dock_pos, HUD.MINT, 70.0)
 			world_view.burst_at(dock_pos, HUD.MINT, 18, 85.0)
@@ -94,20 +266,46 @@ func _on_sim_event(event: Dictionary) -> void:
 			audio.play(&"wall_cut", -4.0)
 			var cell: Vector2i = event["cell"]
 			world_view.burst_at(sim.grid.center(cell), HUD.AMBER, 14, 110.0)
-			hud.push_toast(message, HUD.TEXT_DIM, 1.6)
+			_add_shake(1.2)
 		&"loadout_changed":
 			audio.play(&"loadout")
-			hud.push_toast(message, sim.current_ship().accent)
+			hud.push_toast(message, sim.stats.accent)
 		&"gas_warning":
 			audio.play(&"warning", -4.0)
 			hud.push_toast(message, HUD.CORAL, 2.8)
+		&"sonar":
+			audio.play(&"sonar", -2.0)
+		&"surge_warning":
+			audio.play(&"surge", -2.0)
+			hud.push_toast(message, HUD.AMBER, 2.6)
+		&"pod_ruptured":
+			audio.play(&"pod_pop")
+			var pos: Vector2 = event["position"]
+			world_view.burst_at(pos, CavernView.POD_COLOR, 22, 115.0)
+			world_view.ring_at(pos, CavernView.POD_COLOR, 68.0)
+			_add_shake(5.0)
+			hud.push_toast(message, HUD.CORAL, 3.0)
+		&"pod_disarmed":
+			audio.play(&"pod_safe")
+			world_view.burst_at(event["position"], CavernView.POD_CORE, 12, 55.0)
+			hud.push_toast(message, HUD.MINT, 2.4)
+		&"sector_cleared":
+			audio.play(&"victory", -3.0)
+			hud.draft_cursor = 0
+			_overlay_lock = 0.55
+		&"depth_started":
+			audio.play(&"boon")
+			hud.push_toast(message, HUD.MINT, 3.2)
 		&"victory":
 			audio.play(&"victory")
 			world_view.ring_at(sim.ship_position, HUD.MINT, 120.0)
 			world_view.burst_at(sim.ship_position, HUD.MINT, 32, 140.0)
+			_notify_finished.call_deferred()
 		&"defeat":
 			audio.play(&"defeat")
 			world_view.burst_at(sim.ship_position, HUD.CORAL, 36, 150.0)
+			_add_shake(8.0)
+			_notify_finished.call_deferred()
 		&"dock_ready", &"no_target":
 			audio.play(&"denied", -8.0)
 			hud.push_toast(message, HUD.TEXT_DIM, 2.0)

@@ -1,8 +1,8 @@
 class_name CavernGenerator
 extends RefCounted
 ## Seeded 64x48 cavern generator: separated irregular chambers, minimum
-## spanning tree corridors, seeded loop links, clearance flood fill and a
-## bounded deterministic fallback. Uses only local RandomNumberGenerator state.
+## spanning tree corridors, seeded loop links, clearance flood fill, biome
+## hazards and a bounded deterministic fallback. Uses only local RNG state.
 
 const TARGET_CHAMBERS := 12
 const MIN_CHAMBERS := 10
@@ -22,7 +22,7 @@ const FALLBACK_CENTERS: Array[Vector2i] = [
 	Vector2i(55, 23), Vector2i(38, 22), Vector2i(21, 23), Vector2i(8, 24),
 	Vector2i(10, 39), Vector2i(27, 39), Vector2i(44, 38), Vector2i(55, 37),
 ]
-const FALLBACK_WILDLIFE_SLOTS: Array[int] = [4, 8, 10, 2]
+const FALLBACK_WILDLIFE_SLOTS: Array[int] = [4, 8, 10, 2, 1, 5, 7, 11]
 const FALLBACK_VENT_SLOTS: Array[int] = [3, 6, 9]
 
 class Chamber:
@@ -37,24 +37,35 @@ class Chamber:
 		phase_a = pa
 		phase_b = pb
 
+## Phase 1-compatible wrapper: Lethra rock mix, 4 glowfins, 3 vents, no hazards.
+## Consumes RNG in the exact v2 order so baseline layouts remain unchanged.
 static func generate(
 	seed_value: int,
 	max_attempts: int = DEFAULT_MAX_ATTEMPTS,
 	force_fallback: bool = false,
 	grid_size: Vector2i = GameRules.GRID_SIZE
 ) -> CavernLayout:
+	var req := CavernRequest.new()
+	req.seed_value = seed_value
+	req.hazard_density = 0.0
+	req.max_attempts = max_attempts
+	req.force_fallback = force_fallback
+	req.grid_size = grid_size
+	return generate_request(req)
+
+static func generate_request(request: CavernRequest) -> CavernLayout:
 	var rng := RandomNumberGenerator.new()
-	rng.seed = seed_value
-	if not force_fallback:
-		for attempt in range(maxi(0, max_attempts)):
-			var layout := _try_generate(seed_value, rng, grid_size)
+	rng.seed = request.seed_value
+	if not request.force_fallback:
+		for attempt in range(maxi(0, request.max_attempts)):
+			var layout := _try_generate(request, rng)
 			if layout != null:
 				layout.attempts_used = attempt + 1
 				layout.used_fallback = false
 				return layout
-	return _generate_fallback(seed_value, rng, grid_size, maxi(0, max_attempts))
+	return _generate_fallback(request, rng, maxi(0, request.max_attempts))
 
-static func _new_rock_grid(rng: RandomNumberGenerator, grid_size: Vector2i) -> CavernGrid:
+static func _new_rock_grid(rng: RandomNumberGenerator, grid_size: Vector2i, shale_ratio: float) -> CavernGrid:
 	var grid := CavernGrid.new()
 	grid.setup(grid_size, GameRules.CELL_SIZE)
 	for y in range(grid_size.y):
@@ -63,11 +74,12 @@ static func _new_rock_grid(rng: RandomNumberGenerator, grid_size: Vector2i) -> C
 			if not grid.inside_interior(cell):
 				grid.set_material(cell, CavernGrid.Mat.BEDROCK)
 			else:
-				var mat := CavernGrid.Mat.SHALE if rng.randf() < 0.64 else CavernGrid.Mat.SINTER
+				var mat := CavernGrid.Mat.SHALE if rng.randf() < shale_ratio else CavernGrid.Mat.SINTER
 				grid.set_material(cell, mat)
 	return grid
 
-static func _try_generate(seed_value: int, rng: RandomNumberGenerator, grid_size: Vector2i) -> CavernLayout:
+static func _try_generate(request: CavernRequest, rng: RandomNumberGenerator) -> CavernLayout:
+	var grid_size := request.grid_size
 	if grid_size.x < 32 or grid_size.y < 28:
 		return null
 	var chambers: Array[Chamber] = []
@@ -90,7 +102,7 @@ static func _try_generate(seed_value: int, rng: RandomNumberGenerator, grid_size
 			break
 	if chambers.size() < MIN_CHAMBERS:
 		return null
-	return _finish_candidate(seed_value, rng, grid_size, chambers)
+	return _finish_candidate(request, rng, chambers)
 
 static func _chamber_separated(center: Vector2i, radii: Vector2i, existing: Array[Chamber]) -> bool:
 	var reach := float(maxi(radii.x, radii.y))
@@ -101,12 +113,13 @@ static func _chamber_separated(center: Vector2i, radii: Vector2i, existing: Arra
 	return true
 
 static func _finish_candidate(
-	seed_value: int,
+	request: CavernRequest,
 	rng: RandomNumberGenerator,
-	grid_size: Vector2i,
 	chambers: Array[Chamber]
 ) -> CavernLayout:
-	var grid := _new_rock_grid(rng, grid_size)
+	var biome := request.resolved_biome()
+	var grid_size := request.grid_size
+	var grid := _new_rock_grid(rng, grid_size, biome.shale_ratio)
 	for chamber in chambers:
 		_carve_chamber(grid, chamber)
 	var edges := _minimum_spanning_edges(chambers, rng)
@@ -133,11 +146,13 @@ static func _finish_candidate(
 	for chamber in chambers:
 		if reachable[grid.index(chamber.center)] == 0:
 			return null
-	var vents := _place_vents(grid, reachable, dock, chambers, rng)
-	if vents.size() < VENT_COUNT:
+	var target_vents := clampi(request.vent_count, 0, 7)
+	var vents := _place_vents(grid, reachable, dock, chambers, rng, target_vents)
+	if vents.size() < target_vents:
 		return null
-	var wildlife := _place_wildlife(grid, reachable, dock, vents, chambers, rng)
-	if wildlife.size() < GameRules.WILDLIFE_COUNT:
+	var target_wildlife := clampi(request.wildlife_archetypes.size(), 1, 8)
+	var wildlife := _place_wildlife(grid, reachable, dock, vents, chambers, rng, target_wildlife)
+	if wildlife.size() < target_wildlife:
 		return null
 	if not grid.seal_boundary():
 		return null
@@ -148,9 +163,87 @@ static func _finish_candidate(
 	layout.vents = vents
 	layout.wildlife_cells = wildlife
 	layout.chamber_centers = _centers_of(chambers)
-	layout.seed_value = seed_value
+	layout.seed_value = request.seed_value
 	layout.engine_version = GameRules.engine_string()
+	_populate_biome_fields(layout, request, biome, rng)
 	return layout
+
+static func _populate_biome_fields(
+	layout: CavernLayout,
+	request: CavernRequest,
+	biome: BiomeDef,
+	rng: RandomNumberGenerator
+) -> void:
+	layout.biome_id = biome.id
+	layout.gas_decay = biome.gas_decay
+	layout.vent_rate_mult = biome.vent_rate_mult
+	layout.thermal_surges = biome.thermal_surges or request.thermal_surges_override
+	layout.wildlife_archetypes = request.wildlife_archetypes.duplicate()
+	while layout.wildlife_archetypes.size() < layout.wildlife_cells.size():
+		layout.wildlife_archetypes.append(0)
+	if request.hazard_density <= 0.0:
+		return
+	var density := clampf(request.hazard_density, 0.0, 2.0)
+	var used := {}
+	var reachable := layout.grid.flood_clear(layout.dock)
+	layout.frost_slicks = _pick_hazards(
+		layout, reachable, rng, roundi(float(biome.frost_slick_count) * density), 6.0, used
+	)
+	layout.cinder_fissures = _pick_hazards(
+		layout, reachable, rng, roundi(float(biome.cinder_fissure_count) * density), 8.0, used
+	)
+	layout.spore_pods = _pick_hazards(
+		layout, reachable, rng, roundi(float(biome.spore_pod_count) * density), 6.0, used
+	)
+
+static func _pick_hazards(
+	layout: CavernLayout,
+	reachable: PackedByteArray,
+	rng: RandomNumberGenerator,
+	count: int,
+	min_dock_dist: float,
+	used: Dictionary
+) -> Array[Vector2i]:
+	var result: Array[Vector2i] = []
+	if count <= 0:
+		return result
+	var grid := layout.grid
+	var candidates: Array[Vector2i] = []
+	for i in range(grid.cell_count()):
+		if reachable[i] == 0:
+			continue
+		var cell := grid.cell_of(i)
+		if Vector2(cell - layout.dock).length() < min_dock_dist:
+			continue
+		var blocked := false
+		for vent in layout.vents:
+			if Vector2(cell - vent).length() < 2.5:
+				blocked = true
+				break
+		if blocked:
+			continue
+		for home in layout.wildlife_cells:
+			if Vector2(cell - home).length() < 2.5:
+				blocked = true
+				break
+		if not blocked:
+			candidates.append(cell)
+	_shuffle_pairs(candidates, rng)
+	for cell in candidates:
+		if result.size() >= count:
+			break
+		if used.has(cell):
+			continue
+		var too_close := false
+		for prior: Vector2i in used.keys():
+			if Vector2(cell - prior).length() < 3.0:
+				too_close = true
+				break
+		if too_close:
+			continue
+		used[cell] = true
+		result.append(cell)
+	return result
 
 static func _carve_chamber(grid: CavernGrid, chamber: Chamber) -> void:
 	var rx := chamber.radii.x
@@ -173,8 +266,7 @@ static func _open_patch(grid: CavernGrid, cell: Vector2i, radius: int) -> void:
 static func _carve_corridor(grid: CavernGrid, from: Vector2i, to: Vector2i, rng: RandomNumberGenerator) -> void:
 	var cursor := from
 	_open_patch(grid, cursor, 1)
-	var horizontal_first := rng.randf() < 0.5
-	if horizontal_first:
+	if rng.randf() < 0.5:
 		_carve_axis(grid, cursor, Vector2i(to.x, cursor.y))
 		_carve_axis(grid, Vector2i(to.x, cursor.y), to)
 	else:
@@ -191,7 +283,6 @@ static func _carve_axis(grid: CavernGrid, from: Vector2i, to: Vector2i) -> void:
 		cursor.y += signi(to.y - cursor.y)
 		_open_patch(grid, cursor, 1)
 
-## Prim's MST with seeded tie-break keys so equal-length choices stay reproducible.
 static func _minimum_spanning_edges(chambers: Array[Chamber], rng: RandomNumberGenerator) -> Array[Vector2i]:
 	var count := chambers.size()
 	var visited: Array[bool] = []
@@ -247,15 +338,17 @@ static func _place_vents(
 	reachable: PackedByteArray,
 	dock: Vector2i,
 	chambers: Array[Chamber],
-	rng: RandomNumberGenerator
+	rng: RandomNumberGenerator,
+	target: int = VENT_COUNT,
+	initial: Array[Vector2i] = []
 ) -> Array[Vector2i]:
-	var vents: Array[Vector2i] = []
+	var vents: Array[Vector2i] = initial.duplicate()
 	var order: Array[int] = []
 	for i in range(1, chambers.size()):
 		order.append(i)
 	_shuffle_ints(order, rng)
 	for idx in order:
-		if vents.size() >= VENT_COUNT:
+		if vents.size() >= target:
 			break
 		var center := chambers[idx].center
 		for _try in range(8):
@@ -263,15 +356,15 @@ static func _place_vents(
 			if _valid_vent(grid, reachable, dock, vents, candidate):
 				vents.append(candidate)
 				break
-	if vents.size() < VENT_COUNT:
-		for _try in range(500):
-			if vents.size() >= VENT_COUNT:
+	if vents.size() < target:
+		for _try in range(900):
+			if vents.size() >= target:
 				break
 			var candidate := Vector2i(
 				rng.randi_range(2, grid.size.x - 3),
 				rng.randi_range(2, grid.size.y - 3)
 			)
-			if _valid_vent(grid, reachable, dock, vents, candidate):
+			if _valid_vent(grid, reachable, dock, vents, candidate, target > 3):
 				vents.append(candidate)
 	return vents
 
@@ -280,14 +373,16 @@ static func _valid_vent(
 	reachable: PackedByteArray,
 	dock: Vector2i,
 	vents: Array[Vector2i],
-	cell: Vector2i
+	cell: Vector2i,
+	relaxed: bool = false
 ) -> bool:
 	if not grid.inside_interior(cell, 1) or reachable[grid.index(cell)] == 0:
 		return false
 	if Vector2(cell - dock).length() < MIN_VENT_DOCK_DIST:
 		return false
+	var pair_min := 6.0 if relaxed else MIN_VENT_PAIR_DIST
 	for vent in vents:
-		if Vector2(cell - vent).length() < MIN_VENT_PAIR_DIST:
+		if Vector2(cell - vent).length() < pair_min:
 			return false
 	return true
 
@@ -297,31 +392,33 @@ static func _place_wildlife(
 	dock: Vector2i,
 	vents: Array[Vector2i],
 	chambers: Array[Chamber],
-	rng: RandomNumberGenerator
+	rng: RandomNumberGenerator,
+	target: int = GameRules.WILDLIFE_COUNT,
+	initial: Array[Vector2i] = []
 ) -> Array[Vector2i]:
-	var wildlife: Array[Vector2i] = []
+	var wildlife: Array[Vector2i] = initial.duplicate()
 	var order: Array[int] = []
 	for i in range(1, chambers.size()):
 		order.append(i)
 	_shuffle_ints(order, rng)
 	for idx in order:
-		if wildlife.size() >= GameRules.WILDLIFE_COUNT:
+		if wildlife.size() >= target:
 			break
 		var center := chambers[idx].center
 		for _try in range(10):
 			var candidate := center + Vector2i(rng.randi_range(-1, 1), rng.randi_range(-1, 1))
-			if _valid_wildlife(grid, reachable, dock, vents, wildlife, candidate):
+			if _valid_wildlife(grid, reachable, dock, vents, wildlife, candidate, target):
 				wildlife.append(candidate)
 				break
-	if wildlife.size() < GameRules.WILDLIFE_COUNT:
-		for _try in range(700):
-			if wildlife.size() >= GameRules.WILDLIFE_COUNT:
+	if wildlife.size() < target:
+		for _try in range(1200):
+			if wildlife.size() >= target:
 				break
 			var candidate := Vector2i(
 				rng.randi_range(2, grid.size.x - 3),
 				rng.randi_range(2, grid.size.y - 3)
 			)
-			if _valid_wildlife(grid, reachable, dock, vents, wildlife, candidate):
+			if _valid_wildlife(grid, reachable, dock, vents, wildlife, candidate, target):
 				wildlife.append(candidate)
 	return wildlife
 
@@ -331,7 +428,8 @@ static func _valid_wildlife(
 	dock: Vector2i,
 	vents: Array[Vector2i],
 	wildlife: Array[Vector2i],
-	cell: Vector2i
+	cell: Vector2i,
+	target: int = GameRules.WILDLIFE_COUNT
 ) -> bool:
 	if not grid.inside_interior(cell, 1) or reachable[grid.index(cell)] == 0:
 		return false
@@ -340,8 +438,9 @@ static func _valid_wildlife(
 	for vent in vents:
 		if Vector2(cell - vent).length() < MIN_WILDLIFE_VENT_DIST:
 			return false
+	var pair_min := MIN_WILDLIFE_PAIR_DIST if target <= 4 else 6.0
 	for other in wildlife:
-		if Vector2(cell - other).length() < MIN_WILDLIFE_PAIR_DIST:
+		if Vector2(cell - other).length() < pair_min:
 			return false
 	return true
 
@@ -352,12 +451,13 @@ static func _centers_of(chambers: Array[Chamber]) -> Array[Vector2i]:
 	return centers
 
 static func _generate_fallback(
-	seed_value: int,
+	request: CavernRequest,
 	rng: RandomNumberGenerator,
-	grid_size: Vector2i,
 	attempts_used: int
 ) -> CavernLayout:
-	var grid := _new_rock_grid(rng, grid_size)
+	var grid_size := request.grid_size
+	var biome := request.resolved_biome()
+	var grid := _new_rock_grid(rng, grid_size, biome.shale_ratio)
 	var chambers: Array[Chamber] = []
 	for i in range(FALLBACK_CENTERS.size()):
 		var base := FALLBACK_CENTERS[i]
@@ -372,7 +472,6 @@ static func _generate_fallback(
 		chambers.append(Chamber.new(scale + jitter, radii, rng.randf() * TAU, rng.randf() * TAU))
 	for chamber in chambers:
 		_carve_chamber(grid, chamber)
-	# Ring plus spokes guarantees connectivity with generous 3-cell corridors.
 	for i in range(chambers.size()):
 		var next_idx := (i + 1) % chambers.size()
 		_carve_corridor(grid, chambers[i].center, chambers[next_idx].center, rng)
@@ -381,15 +480,21 @@ static func _generate_fallback(
 
 	var dock := chambers[0].center
 	var reachable := grid.flood_clear(dock)
-	var vents: Array[Vector2i] = []
-	for slot in FALLBACK_VENT_SLOTS:
-		_open_patch(grid, chambers[slot].center, 1)
-		vents.append(chambers[slot].center)
-	var wildlife: Array[Vector2i] = []
+	var target_vents := clampi(request.vent_count, 0, 7)
+	var vent_seed: Array[Vector2i] = []
+	if target_vents == 3:
+		for slot in FALLBACK_VENT_SLOTS:
+			vent_seed.append(chambers[slot].center)
+	var vents := _place_vents(grid, reachable, dock, chambers, rng, target_vents, vent_seed)
+	var target_wildlife := clampi(request.wildlife_archetypes.size(), 1, 8)
+	var wildlife_seed: Array[Vector2i] = []
 	for slot in FALLBACK_WILDLIFE_SLOTS:
-		_open_patch(grid, chambers[slot].center, 1)
-		wildlife.append(chambers[slot].center)
-	reachable = grid.flood_clear(dock)
+		if wildlife_seed.size() >= target_wildlife:
+			break
+		var cell := chambers[slot].center
+		if _valid_wildlife(grid, reachable, dock, vents, wildlife_seed, cell, target_wildlife):
+			wildlife_seed.append(cell)
+	var wildlife := _place_wildlife(grid, reachable, dock, vents, chambers, rng, target_wildlife, wildlife_seed)
 
 	var layout := CavernLayout.new()
 	layout.grid = grid
@@ -397,8 +502,9 @@ static func _generate_fallback(
 	layout.vents = vents
 	layout.wildlife_cells = wildlife
 	layout.chamber_centers = _centers_of(chambers)
-	layout.seed_value = seed_value
+	layout.seed_value = request.seed_value
 	layout.engine_version = GameRules.engine_string()
 	layout.attempts_used = attempts_used
 	layout.used_fallback = true
+	_populate_biome_fields(layout, request, biome, rng)
 	return layout

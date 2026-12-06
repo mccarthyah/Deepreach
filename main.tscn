@@ -1,39 +1,6 @@
-[gd_scene load_steps=7 format=3]
+[gd_scene load_steps=2 format=3]
 
-[ext_resource type="Script" path="res://expedition.gd" id="1"]
-[ext_resource type="Script" path="res://presentation/cavern_view.gd" id="2"]
-[ext_resource type="Script" path="res://presentation/hud.gd" id="3"]
-[ext_resource type="Script" path="res://presentation/synth_audio.gd" id="4"]
+[ext_resource type="Script" path="res://main.gd" id="1"]
 
-[sub_resource type="CircleShape2D" id="Circle_ship"]
-radius = 9.0
-
-[node name="Expedition" type="Node2D"]
+[node name="DeepreachGame" type="Node"]
 script = ExtResource("1")
-
-[node name="WorldView" type="Node2D" parent="."]
-script = ExtResource("2")
-
-[node name="Ship" type="CharacterBody2D" parent="."]
-motion_mode = 1
-
-[node name="Collision" type="CollisionShape2D" parent="Ship"]
-shape = SubResource("Circle_ship")
-
-[node name="Camera" type="Camera2D" parent="."]
-position_smoothing_enabled = true
-position_smoothing_speed = 7.5
-
-[node name="Audio" type="Node" parent="."]
-script = ExtResource("4")
-
-[node name="Interface" type="CanvasLayer" parent="."]
-
-[node name="HUD" type="Control" parent="Interface"]
-anchors_preset = 15
-anchor_right = 1.0
-anchor_bottom = 1.0
-grow_horizontal = 2
-grow_vertical = 2
-mouse_filter = 2
-script = ExtResource("3")

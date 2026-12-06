@@ -31,7 +31,7 @@ func clear() -> void:
 	_next.fill(0.0)
 	steps_run = 0
 
-func step(grid: CavernGrid) -> void:
+func step(grid: CavernGrid, vent_injection_mult: float = 1.0) -> void:
 	var count := concentration.size()
 	for i in range(count):
 		_next[i] = 0.0 if grid.is_solid_index(i) else concentration[i]
@@ -47,9 +47,10 @@ func step(grid: CavernGrid) -> void:
 				_exchange(i, i + size.x, grid)
 
 	if vents_enabled:
+		var injection := vent_rate * maxf(0.0, vent_injection_mult)
 		for vent in vents:
 			if grid.inside(vent) and not grid.is_solid_cell(vent):
-				_next[grid.index(vent)] += vent_rate
+				_next[grid.index(vent)] += injection
 
 	for i in range(count):
 		if grid.is_solid_index(i):

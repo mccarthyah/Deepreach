@@ -7,6 +7,7 @@ const MIX_RATE := 22050
 const VOICES := 8
 
 var muted: bool = false
+var master_volume: float = 0.8
 var _playback_enabled: bool = true
 var _streams: Dictionary = {}
 var _players: Array[AudioStreamPlayer] = []
@@ -48,9 +49,8 @@ func _synthesize() -> void:
 	)
 	_streams[&"hold_full"] = _render(0.24, func(t: float, _d: float) -> float:
 		var local := t if t < 0.12 else t - 0.12
-		var f := 233.08
 		var env := (1.0 - clampf(local / 0.11, 0.0, 1.0)) * minf(1.0, local * 200.0)
-		return (sin(TAU * f * t) * 0.6 + sin(TAU * f * 2.0 * t) * 0.25) * env * 0.5
+		return (sin(TAU * 233.08 * t) * 0.6 + sin(TAU * 466.16 * t) * 0.25) * env * 0.5
 	)
 	_streams[&"denied"] = _render(0.14, func(t: float, _d: float) -> float:
 		var env := exp(-t * 26.0) * minf(1.0, t * 200.0)
@@ -58,8 +58,7 @@ func _synthesize() -> void:
 	)
 	_streams[&"wall_cut"] = _render(0.22, func(t: float, _d: float) -> float:
 		var env := exp(-t * 18.0) * minf(1.0, t * 400.0)
-		var noise := rng.randf_range(-1.0, 1.0)
-		return (noise * 0.45 + sin(TAU * 82.0 * t) * 0.55) * env * 0.65
+		return (rng.randf_range(-1.0, 1.0) * 0.45 + sin(TAU * 82.0 * t) * 0.55) * env * 0.65
 	)
 	_streams[&"loadout"] = _render(0.20, func(t: float, d: float) -> float:
 		var env := sin(PI * clampf(t / d, 0.0, 1.0))
@@ -84,6 +83,36 @@ func _synthesize() -> void:
 	_streams[&"ui"] = _render(0.06, func(t: float, _d: float) -> float:
 		return sin(TAU * 880.0 * t) * exp(-t * 70.0) * 0.35
 	)
+	_streams[&"sonar"] = _render(0.55, func(t: float, _d: float) -> float:
+		var echo := exp(-t * 7.5) + (0.35 * exp(-(t - 0.22) * 12.0) if t > 0.22 else 0.0)
+		return sin(TAU * (980.0 - 320.0 * t) * t) * echo * minf(1.0, t * 160.0) * 0.40
+	)
+	_streams[&"surge"] = _render(0.70, func(t: float, d: float) -> float:
+		var env := sin(PI * clampf(t / d, 0.0, 1.0))
+		var pulse := 0.65 + 0.35 * sin(TAU * 6.0 * t)
+		return (sin(TAU * (72.0 * t + 45.0 * t * t)) * 0.6 + sin(TAU * 310.0 * t) * 0.25) * env * pulse * 0.55
+	)
+	_streams[&"pod_pop"] = _render(0.30, func(t: float, _d: float) -> float:
+		var env := exp(-t * 14.0) * minf(1.0, t * 500.0)
+		return (sin(TAU * (180.0 - 220.0 * t) * t) * 0.65 + rng.randf_range(-1.0, 1.0) * 0.35) * env * 0.6
+	)
+	_streams[&"pod_safe"] = _render(0.30, func(t: float, _d: float) -> float:
+		var env := exp(-t * 11.0) * minf(1.0, t * 120.0)
+		return (sin(TAU * 1046.5 * t) * 0.5 + sin(TAU * 1568.0 * t) * 0.3) * env * 0.38
+	)
+	_streams[&"boon"] = _render(0.42, func(t: float, _d: float) -> float:
+		var notes: Array[float] = [587.33, 880.0, 1174.66]
+		var idx := mini(2, int(t / 0.10))
+		var local := t - float(idx) * 0.10
+		var f := notes[idx]
+		return sin(TAU * f * t) * exp(-local * 9.0) * minf(1.0, local * 140.0) * 0.48
+	)
+	_streams[&"star"] = _render(0.36, func(t: float, _d: float) -> float:
+		var f := 1318.5 if t < 0.12 else 1760.0
+		var local := t if t < 0.12 else t - 0.12
+		return (sin(TAU * f * t) * 0.6 + sin(TAU * f * 2.01 * t) * 0.2) * exp(-local * 10.0) * minf(1.0, local * 150.0) * 0.42
+	)
+
 	var loop := _render(0.25, func(t: float, _d: float) -> float:
 		return (
 			sin(TAU * 24.0 * t) * 0.35
@@ -99,13 +128,16 @@ func _synthesize() -> void:
 	if _playback_enabled:
 		_cutter_player.play()
 
+func _master_db() -> float:
+	return linear_to_db(maxf(0.001, clampf(master_volume, 0.0, 1.0)))
+
 func play(cue: StringName, volume_db: float = 0.0) -> void:
 	if muted or not _playback_enabled or not _streams.has(cue) or _players.is_empty():
 		return
 	var player := _players[_voice_cursor]
 	_voice_cursor = (_voice_cursor + 1) % _players.size()
 	player.stream = _streams[cue]
-	player.volume_db = -9.0 + volume_db
+	player.volume_db = -9.0 + volume_db + _master_db()
 	player.play()
 
 func set_cutter_active(active: bool) -> void:
@@ -113,6 +145,9 @@ func set_cutter_active(active: bool) -> void:
 
 func stream_count() -> int:
 	return _streams.size()
+
+func set_master_volume(value: float) -> void:
+	master_volume = clampf(value, 0.0, 1.0)
 
 func set_muted(value: bool) -> void:
 	muted = value
@@ -127,7 +162,7 @@ func _process(delta: float) -> void:
 	if muted:
 		_cutter_player.volume_db = -80.0
 		return
-	var target := -16.0 if _cutter_level > 0.5 else -80.0
+	var target := (-16.0 + _master_db()) if _cutter_level > 0.5 else -80.0
 	_cutter_player.volume_db = move_toward(_cutter_player.volume_db, target, delta * 90.0)
 
 func _exit_tree() -> void:

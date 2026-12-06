@@ -1,0 +1,24 @@
+[gd_resource type="Resource" script_class="BiomeDef" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/biome_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = &"lethra"
+display_name = "Lethra Sub-Ice"
+tagline = "Glacial galleries veined with brittle shale and frictionless frost slicks."
+accent = Color(0.514, 0.961, 0.859, 1)
+floor_color = Color(0.13, 0.235, 0.28, 1)
+wall_tint = Color(1, 1, 1, 1)
+memory_tint = Color(0.42, 0.52, 0.66, 1)
+gas_color = Color(0.86, 0.73, 0.25, 1)
+abyss_color = Color(0.0235, 0.0431, 0.0706, 1)
+shale_ratio = 0.64
+gas_decay = 0.997
+vent_rate_mult = 1.0
+frost_slick_count = 5
+cinder_fissure_count = 0
+spore_pod_count = 0
+thermal_surges = false
+surge_period_ticks = 840
+hazard_summary = "Frost slicks · standard gas vents"

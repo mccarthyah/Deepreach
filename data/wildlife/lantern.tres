@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="WildlifeDef" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/wildlife_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = 2
+code = &"lantern"
+display_name = "Lantern Grazer"
+plural_name = "lantern grazers"
+behavior_note = "Heavy adult · requires 2 free berths"
+berth_cost = 2
+skittish = false
+orbit_radius = Vector2(8, 7)
+body_radius = 11.5
+body_color = Color(1, 0.80, 0.50, 1)
+fin_color = Color(1, 0.88, 0.62, 0.75)
+eye_color = Color(1, 0.98, 0.88, 1)

@@ -7,6 +7,7 @@ var move: Vector2 = Vector2.ZERO
 var interact_pressed: bool = false
 var cut_held: bool = false
 var loadout_pressed: bool = false
+var sonar_pressed: bool = false
 
 func sanitized_move() -> Vector2:
 	if move.length_squared() > 1.0:
@@ -16,3 +17,4 @@ func sanitized_move() -> Vector2:
 func clear_transients() -> void:
 	interact_pressed = false
 	loadout_pressed = false
+	sonar_pressed = false

@@ -13,7 +13,7 @@ func _initialize() -> void:
 		})
 	ProjectSettings.set_setting("physics/common/physics_ticks_per_second", GameRules.SIM_HZ)
 	ProjectSettings.set_setting("display/window/stretch/aspect", "keep")
-	ProjectSettings.set_setting("application/config/version", "0.2.0-phase1")
+	ProjectSettings.set_setting("application/config/version", "0.3.0")
 	var err := ProjectSettings.save()
 	if err != OK:
 		printerr("Failed to save project.godot: %s" % error_string(err))

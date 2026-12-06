@@ -1,13 +1,13 @@
 class_name GameRules
 extends RefCounted
-## Pinned versions and shared tuning defaults for Deepreach Phase 1.
-## All values originate from GAME_DESIGN.md, TECHNICAL_DESIGN.md and the
-## pre-existing Deepreach prototype.
+## Pinned versions and shared tuning defaults for Deepreach.
+## All values originate from the Deepreach design documents and prototype.
 
 const ENGINE_PIN := "4.7.2-stable"
 const ENGINE_BUILD_PIN := "4.7.2.stable.official.ed1daf0bf"
-const GENERATOR_VERSION := 2
-const SIM_VERSION := 1
+const GENERATOR_VERSION := 3
+const SIM_VERSION := 2
+const SAVE_SCHEMA := 1
 
 const GRID_SIZE := Vector2i(64, 48)
 const CELL_SIZE := 32.0
@@ -34,6 +34,27 @@ const CUTTER_RANGE := 62.0
 const SIGHT_RADIUS := 8.25
 const STICK_DEADZONE := 0.2
 
+# Phase 2-4 tuning.
+const SONAR_COOLDOWN := 6.0
+const SONAR_DURATION := 4.0
+const SONAR_RANGE_CELLS := 22.0
+const FROST_ACCEL_MULT := 0.55
+const FROST_DRAG_MULT := 0.18
+const CINDER_DPS := 6.0
+const SURGE_TELEGRAPH_TICKS := 150
+const SURGE_ERUPT_TICKS := 120
+const SURGE_RADIUS := 96.0
+const SURGE_DPS := 10.0
+const SURGE_INJECT_MULT := 3.0
+const POD_TRIGGER_RADIUS := 12.0
+const POD_DISARM_TIME := 0.12
+const POD_BLOOM := 0.65
+const POD_BONUS_SALVAGE := 5
+const DARTLING_TRIGGER_RANGE := 130.0
+const DARTLING_SAFE_SPEED := 105.0
+const DARTLING_FLEE_SPEED := 115.0
+const DARTLING_TETHER_CELLS := 4.0
+
 const MATERIAL_PATHS: Array[String] = [
 	"res://data/materials/floor.tres",
 	"res://data/materials/shale.tres",
@@ -45,6 +66,20 @@ const SHIP_PATHS: Array[String] = [
 	"res://data/ships/morrow.tres",
 	"res://data/ships/flint.tres",
 ]
+const BIOME_PATHS: Array[String] = [
+	"res://data/biomes/lethra.tres",
+	"res://data/biomes/emberveil.tres",
+	"res://data/biomes/mycel.tres",
+]
+const EQUIPMENT_IDS: Array[StringName] = [
+	&"standard", &"aegis", &"resonance", &"overdrive", &"compressor", &"nanoforge",
+]
+const WILDLIFE_PATHS: Array[String] = [
+	"res://data/wildlife/glowfin.tres",
+	"res://data/wildlife/dartling.tres",
+	"res://data/wildlife/lantern.tres",
+]
+const UPGRADE_TRACKS: Array[StringName] = [&"thrusters", &"cutter", &"scrubber", &"plating"]
 
 static func load_materials() -> Array[MaterialDef]:
 	var result: Array[MaterialDef] = []
@@ -61,6 +96,60 @@ static func load_ships() -> Array[ShipLoadout]:
 		if def != null:
 			result.append(def)
 	return result
+
+static func ship_by_id(id: StringName) -> ShipLoadout:
+	for ship in load_ships():
+		if ship.id == id:
+			return ship
+	return load_ships()[0]
+
+static func load_biomes() -> Array[BiomeDef]:
+	var result: Array[BiomeDef] = []
+	for path in BIOME_PATHS:
+		var def := ResourceLoader.load(path, "Resource", ResourceLoader.CACHE_MODE_REUSE) as BiomeDef
+		if def != null:
+			result.append(def)
+	return result
+
+static func biome_by_id(id: StringName) -> BiomeDef:
+	var biomes := load_biomes()
+	for biome in biomes:
+		if biome.id == id:
+			return biome
+	return biomes[0]
+
+static func load_equipment() -> Array[EquipmentDef]:
+	var result: Array[EquipmentDef] = []
+	for id in EQUIPMENT_IDS:
+		var path := "res://data/equipment/%s.tres" % String(id)
+		var def := ResourceLoader.load(path, "Resource", ResourceLoader.CACHE_MODE_REUSE) as EquipmentDef
+		if def != null:
+			result.append(def)
+	return result
+
+static func equipment_by_id(id: StringName) -> EquipmentDef:
+	var all := load_equipment()
+	for item in all:
+		if item.id == id:
+			return item
+	return all[0]
+
+static func load_wildlife_defs() -> Array[WildlifeDef]:
+	var result: Array[WildlifeDef] = []
+	for path in WILDLIFE_PATHS:
+		var def := ResourceLoader.load(path, "Resource", ResourceLoader.CACHE_MODE_REUSE) as WildlifeDef
+		if def != null:
+			result.append(def)
+	return result
+
+static func wildlife_def(archetype: int) -> WildlifeDef:
+	var defs := load_wildlife_defs()
+	if archetype >= 0 and archetype < defs.size():
+		return defs[archetype]
+	return defs[0]
+
+static func empty_upgrade_levels() -> Dictionary:
+	return {&"thrusters": 0, &"cutter": 0, &"scrubber": 0, &"plating": 0}
 
 static func engine_string() -> String:
 	var info := Engine.get_version_info()

@@ -1,0 +1,18 @@
+[gd_resource type="Resource" script_class="WildlifeDef" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/wildlife_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = 0
+code = &"glowfin"
+display_name = "Glowfin Grazer"
+plural_name = "glowfins"
+behavior_note = "Calm drifter · occupies 1 berth"
+berth_cost = 1
+skittish = false
+orbit_radius = Vector2(15, 13)
+body_radius = 8.5
+body_color = Color(0.933, 0.627, 0.804, 1)
+fin_color = Color(0.97, 0.77, 0.89, 0.78)
+eye_color = Color(1, 0.949, 0.847, 1)

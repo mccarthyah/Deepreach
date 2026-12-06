@@ -1,0 +1,24 @@
+[gd_resource type="Resource" script_class="BiomeDef" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/biome_def.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = &"emberveil"
+display_name = "Emberveil Rift"
+tagline = "Thermal basalt rifts where vents erupt in surges and cinder fissures scar the floor."
+accent = Color(1, 0.66, 0.42, 1)
+floor_color = Color(0.19, 0.17, 0.22, 1)
+wall_tint = Color(1.08, 0.86, 0.82, 1)
+memory_tint = Color(0.58, 0.45, 0.44, 1)
+gas_color = Color(0.94, 0.58, 0.22, 1)
+abyss_color = Color(0.055, 0.031, 0.047, 1)
+shale_ratio = 0.42
+gas_decay = 0.997
+vent_rate_mult = 1.15
+frost_slick_count = 0
+cinder_fissure_count = 6
+spore_pod_count = 0
+thermal_surges = true
+surge_period_ticks = 840
+hazard_summary = "Thermal surges · cinder fissures · dense sinter"
