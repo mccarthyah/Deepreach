@@ -1,24 +1,43 @@
 # Deepreach acceptance tests
 
-Phase 1 checks are pending implementation. Run simulation checks headlessly and confirm input and presentation in a desktop build. Record the revision, exact Godot version, platform and seed for failures.
+Phase 1 checks are implemented in `tests/acceptance_suite.gd` and run headlessly against the pinned Godot release:
 
-| Check | Procedure and expected result |
-| --- | --- |
-| Startup | Import project.godot and press F6 with main.tscn open or F5 from the project. The Deepreach startup scene renders without parse or resource errors. |
-| Seed repeatability | Generate seeds 0 through 99 twice with the same generator and engine versions. Compare terrain, material, dock, vent and wildlife placement. Each pair is identical. At least two seeds produce distinct layouts. |
-| Reachability | For every seed above, compute reachable floor from the dock using ship clearance. All wildlife and the spawn are reachable with a sealed boundary. Exercise the bounded fallback separately. |
-| Flight | Hold and release cardinal and diagonal movement using each device. Observe smooth acceleration and deceleration, bounded speed, no diagonal boost, no drift at stick center and no wall penetration. |
-| Rescue and extraction | Board two grazers and attempt a third. The third stays in the field. Interact at the dock twice. Only the first interaction scores and frees cargo. Deliver the remaining two to win. |
-| Gas diffusion | Start a sealed fixture with one charged cell and disable vents and decay. After one tick only orthogonal open neighbors gain concentration. Verify conservation within floating-point tolerance and bounds. Compare fixed-tick snapshots at 30 and 120 render FPS. |
-| Exposure and pause | Hold the ship in safe air and then above the exposure threshold. Hull drops only above the threshold. While paused gas and hull stay fixed. At zero hull the run ends once and reports the delivered count. |
-| Terrain | Apply equal cutter time to shale, sinter and bedrock. Shale opens before sinter and bedrock holds. Verify the cleared passage admits gas on the next tick and allows the ship through when wide enough. |
-| Fog and lighting | Fly past a corner then return. Walls occlude newly visible cells. Explored floor persists, undiscovered floor is concealed and the ship light makes nearby terrain readable. |
-| Minimap | Explore one branch and cut a wall in view. The map marks visited geometry, updates the visible opening and tracks the ship and dock. Unseen rooms, gas and wildlife stay hidden. |
-| Retry | After winning or losing, retry the same seed and start a fresh expedition. Verify terrain edits, exploration, cargo, hull and gas reset. Same-seed retry reconstructs the initial layout. |
+```bash
+godot --headless --path . --script res://tests/run_tests.gd
+# Optional subset (comma-separated tags):
+godot --headless --path . --script res://tests/run_tests.gd -- --only=seeds,reach,gas,terrain,bot
+```
 
-## Dock extension checks
+Exit code is `0` only when every selected check passes. Record the revision, exact Godot version, platform and seed for failures. Physical controller feel and subjective visual/audio polish still require a desktop or browser pass on real hardware.
 
-- At the dock with an empty hold, cycle Kestrel, Morrow, Flint and back to Kestrel. The HUD updates the ship and hold capacity.
-- Leave the dock and attempt to switch. Return with cargo and try again. In both cases the active ship stays selected.
-- Board three wildlife on Morrow and attempt a fourth. Deliver the three, then board the last one. Verify the expedition still completes at four delivered.
-- Enter the dock with damage and unload. Hull increases by 15 per delivered grazer up to 100. Interacting again with an empty hold adds no hull.
+| Check | Tag | Procedure and expected result |
+| --- | --- | --- |
+| Startup | `startup` | Import `project.godot` and press F6 with `main.tscn` open or F5 from the project; `test_startup_scene` also instantiates `main.tscn` headlessly, advances physics ticks, and toggles pause via InputMap. Renders and boots without parse, resource or leak errors. |
+| Engine & InputMap | `engine` | Verify `4.7.2.stable.official.ed1daf0bf`, 3 ship and 4 material resources, 60 Hz physics setting, 0.2 deadzone, keyboard + controller events on all 11 actions, and zero stick drift at rest. |
+| Seed repeatability | `seeds` | Generate seeds 0 through 99 twice with generator v2. Compare SHA-256 layout digests, terrain and durability buffers, dock, vents and wildlife placement. Each pair is identical; all 100 seeds produce distinct layouts. |
+| Reachability | `reach` | For seeds 0–99, flood-fill from the dock using 3×3 ship clearance and separately across all open floor. All wildlife and vents are reachable, the 2-cell bedrock boundary is sealed with no open flood escaping, and spacing rules hold. Exercise zero-attempt and forced deterministic fallback separately. |
+| Flight | `flight` | Verify smooth acceleration ramp, cardinal and diagonal top-speed bounds (unnormalized diagonal input clamped, no boost), brief coast on release followed by full stop, and 180 ticks pushing into walls/corners in 8 directions on all 3 loadouts with zero penetration. |
+| Rescue and extraction | `rescue` | Overlapping dock/grazer range resolves dock first. Board two grazers on Kestrel and attempt a third: it stays in the field with `hold_full` feedback. Interact at the dock twice: only the first scores and frees cargo. Deliver the remaining two to win once with invariants intact. |
+| Gas diffusion | `gas` | Sealed 9×9 fixture with one charged cell (0.8) and vents/decay disabled: after one tick center is 0.32, four orthogonal neighbors are 0.12, diagonals are 0, total is conserved within 1e-9, and a solid neighbor blocks flow. Run identical 12 s scripted input at 30 and 120 render FPS: 720 sim ticks, 120 gas ticks, matching ship position, hull, gas, terrain and fog snapshots. |
+| Exposure and pause | `exposure` | Safe air and 0.15 gas (below Kestrel's 0.20 threshold) deal no damage; 0.70 gas removes 17.5 hull over 1.0 s. Pausing freezes hull, gas and ship. At zero hull the run ends once, stops gas stepping and reports the delivered count. |
+| Terrain | `terrain` | Equal 0.30 s cutter contact at 1.0× opens shale, leaves sinter partially damaged, and leaves bedrock intact after 5 s; sinter opens with further contact. Cutting through into a sealed room updates map memory immediately and admits gas on subsequent gas ticks; a centered ship flies through the 32 px cut while uncut rows still block it. |
+| Fog and lighting | `fog` | Walls occlude cells behind them while wall faces are visible; flanking corner solids block diagonal peeks. Flying around a corner reveals cells that persist as `explored` after returning while no longer `seen`; distant rooms stay concealed. `CavernView.light_sample` falls off with distance and is brighter inside the forward lamp cone. |
+| Minimap | `map` | Explored geometry persists on the chart. Out-of-sight terrain edits do not update `mapped_material` until revisited; cutting a wall in view updates it immediately. `HUD.build_minimap_snapshot` contains explored cells, dock and ship only — unseen rooms, gas and wildlife stay hidden. |
+| Retry | `retry` | After both a loss and a win, same-seed retry restores the initial layout/terrain digests, initial exploration mask, zero cargo/delivered/gas, full hull, active state, tick 0 and field wildlife at home cells. Fresh expedition increments the seed, produces a distinct layout and preserves the selected ship. |
+| End-to-end autopilot | `bot` | Gas-aware Dijkstra pilot with collider-checked straight-line smoothing completes full expeditions on seeds 0, 7 and 42 using both Kestrel and Morrow within the tick cap, with all simulation invariants holding. |
+
+## Dock extension checks (`dock`)
+
+- At the dock with an empty hold, cycle Kestrel → Morrow → Flint → Kestrel. Active ship name and hold capacity update `2 → 3 → 2 → 2`.
+- Leave the dock and attempt to switch; then return with cargo and try again. Both are denied with `loadout_denied` and Morrow stays selected.
+- Board three wildlife on Morrow and attempt a fourth: the fourth stays in the field. Deliver the three (run stays active), board the last one and deliver to win at four.
+- Enter the dock at 40 hull with three aboard: unloading restores `40 + 45 = 85` hull. Interacting again with an empty hold adds no hull. Unloading at 92 hull with one aboard caps at 100.
+
+## Recorded verification runs
+
+| Date (UTC) | Revision | Engine | Platform | Seeds / fixtures | Result |
+| --- | --- | --- | --- | --- | --- |
+| 2026-12-06 | `12f34d3+working` (pre-commit full run) | `4.7.2.stable.official.ed1daf0bf` | Linux x86_64 (e2b sandbox, headless) | 0–99 repeatability & reachability; forced/zero-budget fallback; 30/120 FPS parity on seed 42; retry on 3071/3072; autopilot on 0, 7, 42 (Kestrel & Morrow: 25–57 s) | **14 / 14 PASS** · 3,168 assertions · ~22 s · 0 script errors · 0 leaks after teardown fix |
+| 2026-12-06 | Exported `index.pck` (109,868 bytes) | `4.7.2.stable.official.ed1daf0bf` | Linux x86_64 headless `--main-pack` boot (120 frames) + HTTP header/MIME check on port 8060 | Default seed 3071 | **PASS** · 0 parse/resource errors; single-threaded `4.7.2.stable.official` web runtime paired |
+
+*Pending manual sign-off on desktop hardware: physical gamepad stick/trigger feel and subjective lighting/audio balance.*

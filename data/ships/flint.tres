@@ -1,0 +1,17 @@
+[gd_resource type="Resource" script_class="ShipLoadout" load_steps=2 format=3]
+
+[ext_resource type="Script" path="res://data/ship_loadout.gd" id="1"]
+
+[resource]
+script = ExtResource("1")
+id = &"flint"
+display_name = "Flint"
+summary = "Breacher rig · 2 berths · 1.65x cutter and 31% gas filter"
+hold_capacity = 2
+max_speed = 215.0
+acceleration = 920.0
+coast_drag = 400.0
+cutter_power = 1.65
+gas_threshold = 0.31
+hull_max = 100.0
+accent = Color(1, 0.82, 0.55, 1)

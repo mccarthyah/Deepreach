@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+	<meta charset="utf-8">
+	<meta name="viewport" content="width=device-width, initial-scale=1.0">
+	<title>Deepreach — Lethra Sub-Ice Expedition</title>
+	<style>
+		html, body { margin: 0; padding: 0; width: 100%; height: 100%; overflow: hidden; background: #060b12; }
+		body { font-family: system-ui, -apple-system, "Segoe UI", sans-serif; color: #d9f2f2; }
+		#canvas { display: block; width: 100%; height: 100%; touch-action: none; }
+		#canvas:focus { outline: none; }
+		#loading {
+			position: fixed; inset: 0; display: flex; flex-direction: column;
+			align-items: center; justify-content: center; gap: 14px;
+			background: radial-gradient(circle at 50% 45%, #102330 0%, #060b12 70%);
+			transition: opacity 0.35s ease; z-index: 10;
+		}
+		#loading.hidden { opacity: 0; pointer-events: none; }
+		.title { letter-spacing: 0.32em; font-size: 28px; font-weight: 700; color: #83f5db; }
+		.subtitle { letter-spacing: 0.12em; font-size: 12px; color: #7fa3b0; text-transform: uppercase; }
+		progress { width: 280px; height: 6px; accent-color: #83f5db; }
+		#notice { max-width: 520px; text-align: center; color: #ff8577; font-size: 13px; line-height: 1.5; white-space: pre-wrap; }
+		.hint { font-size: 11px; color: #55717d; }
+	</style>
+</head>
+<body>
+	<canvas id="canvas" tabindex="0">Your browser needs WebGL 2 to run Deepreach.</canvas>
+	<div id="loading">
+		<div class="title">DEEPREACH</div>
+		<div class="subtitle">Lethra sub-ice survey · Godot 4.7.2</div>
+		<progress id="progress" max="100" value="0"></progress>
+		<div id="notice"></div>
+		<div class="hint">Click the viewport to capture keyboard · WASD fly · E rescue · Space cut · Esc pause</div>
+	</div>
+	<script src="index.js"></script>
+	<script>
+		const GODOT_CONFIG = {
+			"args": [],
+			"canvasResizePolicy": 2,
+			"emscriptenPoolSize": 8,
+			"ensureCrossOriginIsolationHeaders": false,
+			"executable": "index",
+			"experimentalVK": false,
+			"fileSizes": {"index.pck": __PCK_SIZE__, "index.wasm": __WASM_SIZE__},
+			"focusCanvas": true,
+			"gdextensionLibs": [],
+			"godotPoolSize": 4
+		};
+		const engine = new Engine(GODOT_CONFIG);
+		const loading = document.getElementById('loading');
+		const progress = document.getElementById('progress');
+		const notice = document.getElementById('notice');
+		const canvas = document.getElementById('canvas');
+		canvas.addEventListener('click', () => canvas.focus());
+		engine.startGame({
+			onProgress(current, total) {
+				if (total > 0) {
+					progress.max = total;
+					progress.value = current;
+				}
+			}
+		}).then(() => {
+			loading.classList.add('hidden');
+			canvas.focus();
+		}).catch((err) => {
+			notice.textContent = 'Unable to start Deepreach:\n' + (err && err.message ? err.message : String(err));
+		});
+	</script>
+</body>
+</html>
