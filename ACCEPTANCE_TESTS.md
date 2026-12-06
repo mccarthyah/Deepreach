@@ -37,7 +37,8 @@ Exit code is `0` only when every selected check passes. Record the revision, exa
 
 | Date (UTC) | Revision | Engine | Platform | Seeds / fixtures | Result |
 | --- | --- | --- | --- | --- | --- |
-| 2026-12-06 | `12f34d3+working` (pre-commit full run) | `4.7.2.stable.official.ed1daf0bf` | Linux x86_64 (e2b sandbox, headless) | 0–99 repeatability & reachability; forced/zero-budget fallback; 30/120 FPS parity on seed 42; retry on 3071/3072; autopilot on 0, 7, 42 (Kestrel & Morrow: 25–57 s) | **14 / 14 PASS** · 3,168 assertions · ~22 s · 0 script errors · 0 leaks after teardown fix |
-| 2026-12-06 | Exported `index.pck` (109,868 bytes) | `4.7.2.stable.official.ed1daf0bf` | Linux x86_64 headless `--main-pack` boot (120 frames) + HTTP header/MIME check on port 8060 | Default seed 3071 | **PASS** · 0 parse/resource errors; single-threaded `4.7.2.stable.official` web runtime paired |
+| 2026-12-06 | `eef8c7b` (Phase 1 implementation) | `4.7.2.stable.official.ed1daf0bf` | Linux x86_64 (e2b sandbox, headless) | 0–99 repeatability & reachability; forced/zero-budget fallback; 30/120 FPS parity on seed 42; retry on 3071/3072; autopilot on 0, 7, 42 (Kestrel & Morrow: 25–57 s) | **14 / 14 PASS** · 3,168 assertions · 21.8 s · 0 script errors (dummy audio playback cleanup warning at exit fixed in `178c67e`) |
+| 2026-12-06 | `178c67e` (headless audio guard + 11-stream synthesis check) | `4.7.2.stable.official.ed1daf0bf` | Linux x86_64 (e2b sandbox, headless) | Same matrix as above; default startup seed 3071 | **14 / 14 PASS** · 3,169 assertions · 21.6 s · 0 script errors · 0 warnings · 0 leaked objects |
+| 2026-12-06 | `178c67e` exported `index.pck` (110,044 bytes) | `4.7.2.stable.official.ed1daf0bf` | Linux x86_64 headless `--main-pack` boot + HTTP header/MIME check on port 8060 | Default seed 3071 | **PASS** · 0 parse/resource errors; single-threaded `4.7.2.stable.official` web runtime paired; served HTTP 200 |
 
 *Pending manual sign-off on desktop hardware: physical gamepad stick/trigger feel and subjective lighting/audio balance.*

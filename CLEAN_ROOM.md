@@ -22,7 +22,7 @@ For each future code or asset contribution, record the component, author or crea
 
 ## Phase 1 implementation record
 
-- 2026-12-06 (branch `arena/6952a071-deepreach`, base `12f34d3`). Original contributions authored in this session from the four Deepreach design/test documents and the pre-existing `12f34d3` prototype:
+- 2026-12-06 (branch `arena/6952a071-deepreach`, base `12f34d3`; Phase 1 code commits `eef8c7b` and `178c67e`). Original contributions authored in this session from the four Deepreach design/test documents and the pre-existing `12f34d3` prototype:
   - `sim/` (`GameRules`, `CavernGrid`, `CavernLayout`, `CavernGenerator`, `GasField`, `VisibilityField`, `WildlifeState`, `SimCommand`, `InputSetup`, `ExpeditionSim`) — original typed GDScript implementing the 64×48 @ 32 px MST cavern, bounded fallback, conservative 10 Hz gas, integer-DDA fog/minimap memory, deterministic circle-grid collision and dock-first rescue loop.
   - `data/` (`MaterialDef`, `ShipLoadout` and `.tres` instances) — original resource schema and Phase 1 tuning values from the design docs and prototype.
   - `expedition.gd`, `main.tscn`, `project.godot`, `export_presets.cfg` — original scene/controller refactor, InputMap bindings and single-threaded Web export preset.

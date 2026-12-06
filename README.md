@@ -58,7 +58,7 @@ godot --headless --path . --script res://tests/run_tests.gd
 godot --headless --path . --script res://tests/run_tests.gd -- --only=seeds,reach,gas,bot
 ```
 
-Current baseline: **14 / 14 checks passing (3,168 assertions, ~22 s)** on `4.7.2.stable.official.ed1daf0bf`.
+Current baseline (`178c67e`): **14 / 14 checks passing (3,169 assertions, ~22 s, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
 
 ## Build and serve the Web preview
 
