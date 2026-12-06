@@ -874,6 +874,8 @@ static func test_startup_scene(r: TestRunner, tree: SceneTree) -> void:
 		await tree.physics_frame
 	var sim: ExpeditionSim = node.get("sim")
 	r.expect(sim != null, "controller exposes simulation")
+	var audio: SynthAudio = node.get_node("Audio") as SynthAudio
+	r.expect(audio != null and audio.stream_count() == 11, "all 11 procedural audio streams synthesized")
 	if sim != null:
 		r.expect(sim.tick_count >= 4, "physics ticks advance simulation (got %d)" % sim.tick_count)
 		r.expect_eq(sim.validate_invariants(), "", "startup invariants")

@@ -7,6 +7,7 @@ const MIX_RATE := 22050
 const VOICES := 8
 
 var muted: bool = false
+var _playback_enabled: bool = true
 var _streams: Dictionary = {}
 var _players: Array[AudioStreamPlayer] = []
 var _voice_cursor: int = 0
@@ -14,6 +15,9 @@ var _cutter_player: AudioStreamPlayer
 var _cutter_level: float = 0.0
 
 func _ready() -> void:
+	# Headless runs still synthesize and validate all WAV buffers, but skip
+	# starting playbacks on the dummy audio driver.
+	_playback_enabled = DisplayServer.get_name() != "headless"
 	for i in range(VOICES):
 		var player := AudioStreamPlayer.new()
 		player.volume_db = -9.0
@@ -92,10 +96,11 @@ func _synthesize() -> void:
 	loop.loop_end = int(0.25 * MIX_RATE)
 	_streams[&"cutter_loop"] = loop
 	_cutter_player.stream = loop
-	_cutter_player.play()
+	if _playback_enabled:
+		_cutter_player.play()
 
 func play(cue: StringName, volume_db: float = 0.0) -> void:
-	if muted or not _streams.has(cue) or _players.is_empty():
+	if muted or not _playback_enabled or not _streams.has(cue) or _players.is_empty():
 		return
 	var player := _players[_voice_cursor]
 	_voice_cursor = (_voice_cursor + 1) % _players.size()
@@ -105,6 +110,9 @@ func play(cue: StringName, volume_db: float = 0.0) -> void:
 
 func set_cutter_active(active: bool) -> void:
 	_cutter_level = 1.0 if active else 0.0
+
+func stream_count() -> int:
+	return _streams.size()
 
 func set_muted(value: bool) -> void:
 	muted = value
