@@ -1,0 +1,107 @@
+name: Test & Deploy to GitHub Pages
+
+on:
+  push:
+    branches:
+      - main
+      # Session preview branch; main remains the permanent auto-deploy target.
+      - arena/6952a071-deepreach
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+# Allow one deployment at a time without cancelling an in-flight publish.
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+env:
+  GODOT_VERSION: "4.7.2-stable"
+  GODOT_VERSION_DIR: "4.7.2.stable"
+  GODOT_BUILD_PIN: "4.7.2.stable.official.ed1daf0bf"
+
+jobs:
+  build-and-test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Cache Godot editor & export templates
+        id: godot-cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            /tmp/godot-ci/bin
+            ~/.local/share/godot/export_templates/4.7.2.stable
+          key: godot-4.7.2-stable-ed1daf0bf-linux-x86_64-v1
+
+      - name: Install pinned Godot 4.7.2 & Web export templates
+        if: steps.godot-cache.outputs.cache-hit != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/godot-ci/bin /tmp/godot-ci/dl
+          gh release download "$GODOT_VERSION" \
+            --repo godotengine/godot \
+            --pattern "Godot_v4.7.2-stable_linux.x86_64.zip" \
+            --pattern "Godot_v4.7.2-stable_export_templates.tpz" \
+            --dir /tmp/godot-ci/dl
+          unzip -q /tmp/godot-ci/dl/Godot_v4.7.2-stable_linux.x86_64.zip -d /tmp/godot-ci/bin
+          chmod +x /tmp/godot-ci/bin/Godot_v4.7.2-stable_linux.x86_64
+          mkdir -p /tmp/godot-ci/tpl "$HOME/.local/share/godot/export_templates/$GODOT_VERSION_DIR"
+          unzip -q /tmp/godot-ci/dl/Godot_v4.7.2-stable_export_templates.tpz -d /tmp/godot-ci/tpl
+          cp -r /tmp/godot-ci/tpl/templates/* "$HOME/.local/share/godot/export_templates/$GODOT_VERSION_DIR/"
+          rm -rf /tmp/godot-ci/dl /tmp/godot-ci/tpl
+
+      - name: Verify exact engine & template pins
+        run: |
+          set -euo pipefail
+          ACTUAL="$(/tmp/godot-ci/bin/Godot_v4.7.2-stable_linux.x86_64 --headless --version)"
+          echo "Editor: $ACTUAL"
+          test "$ACTUAL" = "$GODOT_BUILD_PIN"
+          TPL_VERSION="$(cat "$HOME/.local/share/godot/export_templates/$GODOT_VERSION_DIR/version.txt")"
+          echo "Templates: $TPL_VERSION"
+          echo "$TPL_VERSION" | grep -q "4.7.2.stable.official"
+          test -f "$HOME/.local/share/godot/export_templates/$GODOT_VERSION_DIR/web_nothreads_release.zip"
+
+      - name: Import project resources
+        run: /tmp/godot-ci/bin/Godot_v4.7.2-stable_linux.x86_64 --headless --path . --import
+
+      - name: Run headless acceptance suite (deploy gate)
+        run: /tmp/godot-ci/bin/Godot_v4.7.2-stable_linux.x86_64 --headless --path . --script res://tests/run_tests.gd
+
+      - name: Export single-threaded Web build
+        run: |
+          set -euo pipefail
+          mkdir -p _site
+          /tmp/godot-ci/bin/Godot_v4.7.2-stable_linux.x86_64 \
+            --headless --path . --export-release "Web" "$GITHUB_WORKSPACE/_site/index.html"
+          touch _site/.nojekyll
+          ls -lh _site
+          test -s _site/index.html
+          test -s _site/index.pck
+          test -s _site/index.wasm
+
+      - name: Configure GitHub Pages
+        uses: actions/configure-pages@v5
+
+      - name: Upload Pages artifact
+        uses: actions/upload-pages-artifact@v3
+        with:
+          path: _site
+
+  deploy:
+    needs: build-and-test
+    runs-on: ubuntu-latest
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4

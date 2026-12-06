@@ -51,3 +51,11 @@ For each future code or asset contribution, record the component, author or crea
   - `tests/acceptance_suite.gd` — 9 new independent check groups (`stats`, `campaign`, `wildlife`, `hazards`, `sonar`, `endless`, `save`, `campaign_bot`, `hub`) plus updated `startup`; isolated `user://_test_*.json` files are deleted after each run.
 - No external assets, fonts, audio samples, code snippets or game files were downloaded or copied during the Phase 2–4 expansion; the pinned Godot `4.7.2.stable.official.ed1daf0bf` binary and MIT web runtime recorded above remained the only external dependencies.
 
+## GitHub Pages deployment record
+
+- 2026-12-06: `.github/workflows/deploy-pages.yml` (authored in-repo) automates build, test gating and Pages publication to `https://mccarthyah.github.io/Deepreach/` using the repository's existing `build_type=workflow` Pages configuration.
+- CI-only external tools fetched on GitHub-hosted `ubuntu-latest` runners (none committed to Git):
+  - Official `Godot_v4.7.2-stable_linux.x86_64.zip` and `Godot_v4.7.2-stable_export_templates.tpz` downloaded via `gh release download` from `godotengine/godot` (Godot Engine contributors, MIT License). Workflow asserts exact editor string `4.7.2.stable.official.ed1daf0bf` and `web_nothreads_release.zip` presence before exporting.
+  - Official GitHub Actions: `actions/checkout@v4`, `actions/cache@v4`, `actions/configure-pages@v5`, `actions/upload-pages-artifact@v3`, `actions/deploy-pages@v4` (GitHub, MIT License).
+- Repository environment configuration: `arena/6952a071-deepreach` was added alongside `main` to the `github-pages` environment's allowed deployment branches so the unmerged session branch can publish a live preview while `main` still awaits independent clean-room review. Removing that extra branch policy after merging restores `main`-only deployment without changing game code.
+

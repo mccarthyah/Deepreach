@@ -87,6 +87,18 @@ godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,w
 
 Current baseline (`f8a8219`): **23 / 23 checks passing (3,397 assertions, ~31 s, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
 
+## Play online (GitHub Pages)
+
+Live deployment: **https://mccarthyah.github.io/Deepreach/**
+
+`.github/workflows/deploy-pages.yml` builds and publishes the game with GitHub Actions (`build_type=workflow`, no `gh-pages` branch or committed binaries needed):
+
+1. Downloads the official pinned **Godot `4.7.2-stable`** Linux editor and export templates from `godotengine/godot` releases (cached by build hash) and fails fast if the engine hash differs from `4.7.2.stable.official.ed1daf0bf`.
+2. Imports resources and runs the full **23-check headless acceptance suite** — a failing test blocks deployment.
+3. Exports the official **single-threaded Web** release (`variant/thread_support=false`, which works on GitHub Pages without custom COOP/COEP headers) plus `.nojekyll`, and deploys via `actions/upload-pages-artifact` + `actions/deploy-pages`.
+
+Pushes to `main` (and the session branch `arena/6952a071-deepreach`) deploy automatically; maintainers can also run **Actions → Test & Deploy to GitHub Pages → Run workflow** on `main`. If Pages is ever reset in repository settings, set **Settings → Pages → Build and deployment → Source: GitHub Actions**.
+
 ## Build and serve the Web preview
 
 `export_presets.cfg` targets the official **single-threaded Godot 4.7.2** web runtime. Provide the editor binary and a directory containing the official 4.7.2 `index.js`, `index.wasm`, `index.audio.worklet.js`, and `index.audio.position.worklet.js`:
