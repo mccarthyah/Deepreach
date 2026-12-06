@@ -38,6 +38,8 @@ static func run_all(r: TestRunner, tree: SceneTree, filter: String = "") -> void
 		await test_startup_scene(r, tree)
 	if wanted.is_empty() or wanted.has("hub"):
 		await test_hub_flow(r, tree)
+	if wanted.is_empty() or wanted.has("touch"):
+		await test_touch_controls(r, tree)
 
 # --- Fixtures ---------------------------------------------------------------
 
@@ -1590,3 +1592,390 @@ static func test_hub_flow(r: TestRunner, tree: SceneTree) -> void:
 		await tree.process_frame
 	var cleanup := ProfileSave.new(path)
 	cleanup.delete_files()
+
+# --- 25. Mobile & touch controls ---------------------------------------------
+
+static func _send_touch(tree: SceneTree, pressed: bool, index: int, pos: Vector2, canceled: bool = false) -> void:
+	var ev := InputEventScreenTouch.new()
+	ev.pressed = pressed
+	ev.index = index
+	ev.position = pos
+	ev.canceled = canceled
+	Input.parse_input_event(ev)
+	Input.flush_buffered_events()
+
+static func _send_drag(tree: SceneTree, index: int, pos: Vector2) -> void:
+	var ev := InputEventScreenDrag.new()
+	ev.index = index
+	ev.position = pos
+	ev.relative = Vector2.ZERO
+	Input.parse_input_event(ev)
+	Input.flush_buffered_events()
+
+static func _tap_touch(tree: SceneTree, index: int, pos: Vector2) -> void:
+	_send_touch(tree, true, index, pos)
+	_send_touch(tree, false, index, pos)
+
+static func test_touch_controls(r: TestRunner, tree: SceneTree) -> void:
+	r.begin("Touch controls: multi-touch, overlays, menus & touch-only rescue")
+	# Headless --script windows default to 100x100; match logical viewport so
+	# Input.parse_input_event window->viewport stretch is 1:1.
+	var prev_win_size := tree.root.size
+	tree.root.size = Vector2i(960, 540)
+	await tree.process_frame
+	r.expect(TouchControls.resolve_active("on", false), "forced On activates without touch")
+	r.expect(not TouchControls.resolve_active("off", true), "Off stays inactive even after touch")
+	r.expect(TouchControls.resolve_active("auto", true), "Auto activates on first real touch")
+	r.expect(not ProjectSettings.get_setting("input_devices/pointing/emulate_mouse_from_touch", true), "touch-to-mouse emulation disabled")
+	r.expect(not ProjectSettings.get_setting("input_devices/pointing/emulate_touch_from_mouse", true), "mouse-to-touch emulation disabled")
+	r.expect_eq(int(ProjectSettings.get_setting("display/window/handheld/orientation", -1)), int(DisplayServer.SCREEN_SENSOR_LANDSCAPE), "handheld orientation is sensor-landscape")
+	var preset_text := FileAccess.get_file_as_string("res://export_presets.cfg")
+	r.expect(preset_text.contains("viewport-fit=cover") and preset_text.contains("overscroll-behavior:none") and preset_text.contains("orientation:portrait"), "Pages export head_include carries safe-area + rotate rules")
+	var preview_text := FileAccess.get_file_as_string("res://tools/web_shell.html")
+	r.expect(preview_text.contains("viewport-fit=cover") and preview_text.contains("overscroll-behavior: none") and preview_text.contains("orientation: portrait"), "preview web shell carries safe-area + rotate rules")
+
+	# Layout non-overlap across UI scales and notched safe areas.
+	var vp := Vector2(960, 540)
+	for scale_f in [1.0, 1.25, 1.5]:
+		for insets in [Vector4(14, 14, 14, 14), Vector4(48, 14, 48, 24)]:
+			var lay := TouchControls.button_layout(vp, scale_f, true, insets)
+			var names: Array[StringName] = [&"cut", &"rescue", &"sonar", &"ship"]
+			var bounds_ok := true
+			for a in range(names.size()):
+				var ia: Dictionary = lay[String(names[a])]
+				var ca: Vector2 = ia["center"]
+				var ra: float = ia["radius"]
+				if ca.x - ra < insets.x or ca.x + ra > vp.x - insets.z or ca.y + ra > vp.y - insets.w or ca.y - ra < 236.0:
+					bounds_ok = false
+				if (lay["stick_zone"] as Rect2).grow(ra).has_point(ca):
+					bounds_ok = false
+				for b in range(a + 1, names.size()):
+					var ib: Dictionary = lay[String(names[b])]
+					if ca.distance_to(ib["center"] as Vector2) <= ra + float(ib["radius"]):
+						bounds_ok = false
+			r.expect(bounds_ok, "scale %.2f insets %s buttons clear each other, HUD & stick zone" % [scale_f, insets])
+	var pause_r: Rect2 = TouchControls.button_layout(vp, 1.5, true)["pause"]
+	r.expect(not pause_r.intersects(Rect2(16, 123, 424, 14)) and not pause_r.intersects(Rect2(736, 14, 208, 220)), "pause pill clear of surge strip and minimap")
+
+	# Profile sanitization of new touch settings.
+	var save_path := "user://_test_touch_%d.json" % Time.get_ticks_usec()
+	var save := ProfileSave.new(save_path)
+	save.delete_files()
+	save.data = {"settings": {"touch_mode": "sideways", "touch_scale": 9.0, "seen_intro": true}}
+	save.save_to_disk()
+	save.load_from_disk()
+	r.expect_eq(String(save.settings()["touch_mode"]), "auto", "invalid touch_mode sanitized to auto")
+	r.expect_near(float(save.settings()["touch_scale"]), 1.5, 0.0001, "touch_scale clamped to 1.5")
+
+	# Live expedition scene: real InputEventScreenTouch / Drag pipeline.
+	var packed := ResourceLoader.load("res://presentation/expedition_scene.tscn", "PackedScene") as PackedScene
+	var node := packed.instantiate() as ExpeditionController
+	node.defer_standalone = true
+	tree.root.add_child(node)
+	var cfg := CampaignCatalog.mission_for_stage(1).to_run_config(&"kestrel", &"standard", {})
+	cfg.mode = &"quick"
+	cfg.allowed_ships = [&"kestrel", &"morrow", &"flint"]
+	node.launch(cfg, false)
+	node.apply_touch_settings("auto", 1.25)
+	for _i in range(3):
+		await tree.process_frame
+	var tc := node.touch_controls
+	var sim := node.sim
+	r.expect(not tc.active, "auto starts hidden on headless desktop before touch")
+
+	# Touch on top-left status panel activates Auto mode but must NOT steer.
+	_tap_touch(tree, 9, Vector2(100, 60))
+	await tree.process_frame
+	r.expect(tc.active, "first real touch activates Auto mode")
+	r.expect(tc.stick_vector() == Vector2.ZERO, "touch on HUD panel does not engage stick")
+
+	var lay := tc.layout()
+	var origin := Vector2(140, 400)
+	var radius: float = lay["stick_radius"]
+	_send_touch(tree, true, 0, origin)
+	_send_drag(tree, 0, origin + Vector2(5.0, 0.0))
+	r.expect(tc.stick_vector() == Vector2.ZERO, "stick deadzone filters micro-jitter")
+	_send_drag(tree, 0, origin + Vector2(200.0, -200.0))
+	var diag := tc.stick_vector()
+	r.expect_near(diag.length(), 1.0, 0.0001, "diagonal touch clamped to unit length")
+	r.expect_near(diag.normalized().dot(Vector2(1, -1).normalized()), 1.0, 0.001, "diagonal direction preserved")
+
+	# Hold CUT with second finger while steering with first.
+	var cut_c: Vector2 = lay["cut"]["center"]
+	_send_touch(tree, true, 1, cut_c)
+	_send_drag(tree, 0, origin + Vector2(radius, 0.0))
+	for _i in range(4):
+		await tree.physics_frame
+	r.expect(sim.cutter_active, "second finger holds CUT while first steers")
+	r.expect(sim.ship_velocity.x > 30.0, "ship accelerates from virtual stick during CUT")
+
+	# Sliding CUT finger off button releases cutter without dropping steering.
+	_send_drag(tree, 1, cut_c + Vector2(160.0, 0.0))
+	await tree.physics_frame
+	r.expect(not sim.cutter_active, "sliding off CUT stops cutter immediately")
+	r.expect(tc.stick_vector().x > 0.9, "steering finger unaffected by CUT slide-off")
+	_send_touch(tree, false, 0, origin + Vector2(radius, 0.0))
+	_send_touch(tree, false, 1, cut_c)
+	await tree.physics_frame
+	r.expect(tc.stick_vector() == Vector2.ZERO, "releasing steering finger zeroes thrust")
+
+	# Focus loss (browser tab switch / notification shade) drops stick + CUT.
+	_send_touch(tree, true, 10, origin)
+	_send_drag(tree, 10, origin + Vector2(radius, 0.0))
+	_send_touch(tree, true, 11, cut_c)
+	tc.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	r.expect(tc.stick_vector() == Vector2.ZERO and not tc.is_button_held(&"cut"), "focus-out cancels all held touch inputs")
+
+	# Contextual edge buttons: SHIP at dock, SONAR, RESCUE latch once.
+	_tap_touch(tree, 2, (tc.layout()["ship"] as Dictionary)["center"])
+	await tree.physics_frame
+	r.expect_eq(sim.stats.ship_id, &"morrow", "SHIP button cycles loadout at dock")
+	_tap_touch(tree, 2, (tc.layout()["sonar"] as Dictionary)["center"])
+	await tree.physics_frame
+	r.expect(sim.sonar_cooldown_left > 0.0, "SONAR button triggers sonar pulse")
+	var one := tc.merge_command(SimCommand.new())
+	var two := tc.merge_command(SimCommand.new())
+	r.expect(not one.interact_pressed and not two.interact_pressed, "latched flags consumed cleanly")
+	tc.handle_touch(true, 3, (tc.layout()["rescue"] as Dictionary)["center"])
+	var latched_a := tc.merge_command(SimCommand.new())
+	var latched_b := tc.merge_command(SimCommand.new())
+	tc.handle_touch(false, 3, (tc.layout()["rescue"] as Dictionary)["center"])
+	r.expect(latched_a.interact_pressed and not latched_b.interact_pressed, "BOARD tap emits interact exactly once")
+
+	# Pause pill + fresh-press overlay safety (drag from Resume to Restart must not fire).
+	_tap_touch(tree, 4, (tc.layout()["pause"] as Rect2).get_center())
+	await tree.process_frame
+	r.expect(sim.paused, "PAUSE pill pauses simulation")
+	# Post-transition overlay lock ignores the finger that triggered pause until lift.
+	if node.hud.overlay_locked:
+		var locked_resume: Rect2 = HUD.pause_regions(960, 540, false, false)[0]["rect"]
+		_tap_touch(tree, 12, locked_resume.get_center())
+		await tree.process_frame
+		r.expect(sim.paused, "overlay transition lock blocks accidental instant resume")
+	await tree.create_timer(0.6).timeout
+	await tree.process_frame
+	var pregions := HUD.pause_regions(960, 540, false, false)
+	var resume_r: Rect2 = pregions[0]["rect"]
+	var restart_r: Rect2 = pregions[1]["rect"]
+	_send_touch(tree, true, 5, resume_r.get_center())
+	_send_drag(tree, 5, restart_r.get_center())
+	_send_touch(tree, false, 5, restart_r.get_center())
+	await tree.process_frame
+	r.expect(sim.paused, "press on Resume + release on Restart cancels overlay tap")
+	_tap_touch(tree, 6, resume_r.get_center())
+	await tree.process_frame
+	r.expect(not sim.paused, "fresh tap on Resume resumes simulation")
+
+	# Endless boon draft via touch: tap card 1 selects, second tap descends; then Extract.
+	var ecfg := CampaignCatalog.build_endless_config(5150, 1, &"kestrel")
+	node.launch(ecfg, false)
+	node.apply_touch_settings("on", 1.25)
+	_clear_sector_by_teleport(node.sim)
+	for _i in range(36):
+		await tree.process_frame
+	r.expect_eq(node.sim.run_state, ExpeditionSim.RunState.SECTOR_CLEARED, "endless sector cleared opens draft")
+	var dregions := HUD.draft_regions(960, 540, node.sim.boon_choices.size(), node.sim.config.endless_accrued_salvage, 2)
+	var card1: Rect2 = dregions[1]["rect"]
+	_tap_touch(tree, 7, card1.get_center())
+	await tree.process_frame
+	r.expect_eq(node.hud.draft_cursor, 1, "first tap on boon card 2 selects it")
+	r.expect_eq(node.sim.run_state, ExpeditionSim.RunState.SECTOR_CLEARED, "first tap does not descend yet")
+	_tap_touch(tree, 7, card1.get_center())
+	await tree.process_frame
+	r.expect_eq(node.sim.config.depth, 2, "second tap on selected boon descends to depth 2")
+	r.expect_eq(node.sim.run_state, ExpeditionSim.RunState.ACTIVE, "descend resumes active play")
+
+	_clear_sector_by_teleport(node.sim)
+	for _i in range(36):
+		await tree.process_frame
+	var extract_r: Rect2 = HUD.draft_regions(960, 540, node.sim.boon_choices.size(), node.sim.config.endless_accrued_salvage, 3)[3]["rect"]
+	_tap_touch(tree, 8, extract_r.get_center())
+	await tree.process_frame
+	r.expect_eq(node.sim.run_state, ExpeditionSim.RunState.WON, "Extract button banks salvage and wins run")
+
+	# Full touch-only expedition driven exclusively through TouchControls.
+	node.launch(cfg, false)
+	node.apply_touch_settings("on", 1.25)
+	node.sim.configure_run(_quick_seed_config(42))
+	node._sync_after_layout_change(true)
+	var touch_won := _touch_autopilot(node, 60 * 220)
+	r.expect(touch_won, "touch-only autopilot completes full expedition (safe=%d hull=%.1f t=%.0fs)" % [
+		node.sim.delivered_count(), node.sim.hull, node.sim.sim_time
+	])
+	r.expect_eq(node.sim.validate_invariants(), "", "touch-only expedition invariants")
+	r.note("touch-only seed 42 cleared in %.0fs" % node.sim.sim_time)
+
+	node.free()
+	node = null
+	for _i in range(4):
+		await tree.process_frame
+
+	# Command Hub menu touch taps + swipe-cancel protection.
+	var hub_packed := ResourceLoader.load("res://main.tscn", "PackedScene") as PackedScene
+	var game := hub_packed.instantiate() as DeepreachGame
+	game.save_path_override = save_path
+	tree.root.add_child(game)
+	for _i in range(4):
+		await tree.process_frame
+	var campaign_tab: Rect2 = game.menu._hotspots[1]["rect"]
+	_tap_touch(tree, 0, campaign_tab.get_center())
+	await tree.process_frame
+	r.expect_eq(game.menu.screen, MenuScreen.Screen.CAMPAIGN, "touch tap opens Campaign tab")
+	# show_screen() applies a 0.12 s debounce lock; headless frames are uncapped.
+	await tree.create_timer(0.16).timeout
+	await tree.process_frame
+	await tree.process_frame
+	var stage1_rect: Rect2 = game.menu.hotspot_at(Vector2(200, 130))["rect"]
+	_send_touch(tree, true, 1, stage1_rect.get_center())
+	_send_drag(tree, 1, stage1_rect.get_center() + Vector2(90.0, 60.0))
+	_send_touch(tree, false, 1, stage1_rect.get_center() + Vector2(90.0, 60.0))
+	await tree.process_frame
+	r.expect(game.expedition == null, "swipe off mission card does not launch")
+	_tap_touch(tree, 2, stage1_rect.get_center())
+	for _i in range(4):
+		await tree.physics_frame
+	r.expect(game.expedition != null and not game.menu.visible, "clean touch tap on Stage 1 launches expedition")
+
+	# Return to hub via touch pause -> Abandon, then check Settings & Sanctuary taps.
+	for _i in range(4):
+		await tree.process_frame
+	_tap_touch(tree, 3, (game.expedition.touch_controls.layout()["pause"] as Rect2).get_center())
+	await tree.process_frame
+	r.expect(game.expedition.sim.paused, "hub expedition pauses via touch pill")
+	await tree.create_timer(0.6).timeout
+	await tree.process_frame
+	var abandon_r: Rect2 = HUD.pause_regions(960, 540, true, false)[2]["rect"]
+	_tap_touch(tree, 4, abandon_r.get_center())
+	for _i in range(4):
+		await tree.process_frame
+	r.expect(game.expedition == null and game.menu.visible, "touch Abandon returns to Command Hub")
+
+	await tree.create_timer(0.16).timeout
+	await tree.process_frame
+	var settings_tab: Rect2 = game.menu._hotspots[5]["rect"]
+	_tap_touch(tree, 5, settings_tab.get_center())
+	await tree.process_frame
+	r.expect_eq(game.menu.screen, MenuScreen.Screen.SETTINGS, "touch opens Settings tab")
+	await tree.create_timer(0.16).timeout
+	await tree.process_frame
+	await tree.process_frame
+	var touch_row_spot := game.menu.hotspot_at(Vector2(500, 298))
+	r.expect(not touch_row_spot.is_empty(), "Settings touch-control row has hotspot")
+	if not touch_row_spot.is_empty():
+		_tap_touch(tree, 6, (touch_row_spot["rect"] as Rect2).get_center())
+		await tree.process_frame
+		r.expect_eq(String(game.profile.settings()["touch_mode"]), "on", "tapping touch-control row cycles Auto -> On")
+		var scale_row_spot := game.menu.hotspot_at(Vector2(500, 348))
+		_tap_touch(tree, 7, (scale_row_spot["rect"] as Rect2).get_center())
+		await tree.process_frame
+		r.expect_near(float(game.profile.settings()["touch_scale"]), 1.0, 0.0001, "tapping touch-scale row wraps 1.5 -> 1.0")
+
+	# Sanctuary lagoon tap-to-select swimmer.
+	var lagoon := SanctuaryView.new()
+	lagoon.size = Vector2(912, 292)
+	lagoon.compact = false
+	lagoon.set_entries([{
+		"uid": "g1", "name": "Testfin", "title": "", "archetype": 0,
+		"biome": "lethra", "rescues": 1, "first_rescued_tick": 1, "last_biome": "lethra",
+	}])
+	lagoon.time = 2.0
+	var swimmer_pos: Vector2 = lagoon.swimmer_pose(0, 0)["pos"]
+	r.expect_eq(lagoon.select_nearest(swimmer_pos + Vector2(8, -4)), 0, "tapping near lagoon swimmer selects resident")
+	r.expect_eq(lagoon.select_nearest(swimmer_pos + Vector2(90, 90)), -1, "tapping empty water does not select")
+	lagoon.free()
+
+	game.free()
+	game = null
+	for _i in range(4):
+		await tree.process_frame
+	save.delete_files()
+	tree.root.size = prev_win_size
+
+static func _quick_seed_config(seed_value: int) -> RunConfig:
+	var c := CampaignCatalog.mission_for_stage(1).to_run_config(&"kestrel", &"standard", {})
+	c.mode = &"quick"
+	c.seed_value = seed_value
+	c.hazard_density = 0.0
+	c.allowed_ships = [&"kestrel", &"morrow", &"flint"]
+	return c
+
+## Drives ExpeditionSim using ONLY TouchControls -> merge_command (no direct cmd).
+static func _touch_autopilot(node: ExpeditionController, max_ticks: int) -> bool:
+	var tc := node.touch_controls
+	tc.mode = "on"
+	tc.active = true
+	var sim := node.sim
+	var lay := tc.layout()
+	var origin: Vector2 = lay["stick_hint"]
+	var radius: float = lay["stick_radius"]
+	var rescue_c: Vector2 = lay["rescue"]["center"]
+	var path: Array[Vector2i] = []
+	var goal_key := ""
+	var replan := 0
+	var steering := false
+
+	for _tick in range(max_ticks):
+		if sim.run_state != ExpeditionSim.RunState.ACTIVE:
+			break
+		var target_pos := sim.grid.center(sim.layout.dock)
+		var want_interact := false
+		var target: WildlifeState = null
+		for g in sim.wildlife:
+			if sim.can_board(g) and (target == null or sim.ship_position.distance_to(g.position) < sim.ship_position.distance_to(target.position)):
+				target = g
+		if sim.carried_count() > 0 and (target == null or sim.field_count() == 0 or sim.hull < sim.stats.hull_max * 0.55):
+			goal_key = "dock"
+			want_interact = sim.at_dock()
+		else:
+			if target == null:
+				break
+			target_pos = target.position if target.definition().skittish else target.home_position
+			goal_key = "grazer_%d" % target.id
+			want_interact = sim.ship_position.distance_to(target.position) <= GameRules.RESCUE_RANGE * 0.85
+
+		if want_interact:
+			if steering:
+				tc.handle_touch(false, 0, origin, false, true)
+				steering = false
+			tc.handle_touch(true, 1, rescue_c, false, true)
+			tc.handle_touch(false, 1, rescue_c, false, true)
+			sim.step_tick(tc.merge_command(SimCommand.new()))
+			path.clear()
+			replan = 0
+			continue
+
+		var here := sim.grid.world_to_cell(sim.ship_position)
+		var goal_cell := sim.grid.world_to_cell(target_pos)
+		replan -= 1
+		if goal_key != String(sim.get_meta("touch_goal", "")) or path.is_empty() or replan <= 0:
+			path = _bfs_clear_path(sim.grid, here, goal_cell, sim.gas, sim.stats.gas_threshold, sim)
+			sim.set_meta("touch_goal", goal_key)
+			replan = 30
+		while not path.is_empty() and sim.ship_position.distance_to(sim.grid.center(path[0])) < 8.0:
+			path.pop_front()
+		if not path.is_empty():
+			var skip := 0
+			for k in range(1, mini(path.size(), 6)):
+				if _clear_straight(sim.grid, sim.ship_position, sim.grid.center(path[k])):
+					skip = k
+				else:
+					break
+			for _k in range(skip):
+				path.pop_front()
+		var waypoint := goal_cell if path.is_empty() else path[0]
+		var delta := sim.grid.center(waypoint) - sim.ship_position
+		var desired := Vector2.ZERO
+		if delta.length() > 1.0:
+			desired = (delta / (26.0 if path.size() > 1 else 14.0)).limit_length(1.0)
+		if not steering:
+			tc.handle_touch(true, 0, origin, false, true)
+			steering = true
+		var phys := Vector2.ZERO
+		if desired.length() > 0.001:
+			var mag := TouchControls.STICK_DEADZONE + desired.length() * (1.0 - TouchControls.STICK_DEADZONE)
+			phys = desired.normalized() * mag * radius
+		tc.handle_drag(0, origin + phys, true)
+		sim.step_tick(tc.merge_command(SimCommand.new()))
+	if steering:
+		tc.handle_touch(false, 0, origin, false, true)
+	return sim.run_state == ExpeditionSim.RunState.WON

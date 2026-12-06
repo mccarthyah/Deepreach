@@ -6,7 +6,8 @@ A clean-room, modern top-down sci-fi rescue game built in **Godot 4.7.2** with t
 
 ## What's in the game
 
-- **Command Hub** — six keyboard/controller/mouse-friendly screens: Command, Campaign, Hangar, Sanctuary, Field Guide and Settings.
+- **Command Hub** — six keyboard/controller/mouse/touch-friendly screens: Command, Campaign, Hangar, Sanctuary, Field Guide and Settings.
+- **Full touch & mobile play** — landscape phones and tablets can play the entire game touch-only: floating left thumbstick, multi-touch right-thumb CUT / contextual BOARD-UNLOAD / SONAR / SHIP cluster, top-center PAUSE pill, tap-safe Pause / Boon Draft / Results overlays, notch safe-area margins, `1.0× / 1.25× / 1.5×` touch UI scale, and a portrait "Rotate device" prompt in both web shells.
 - **6-stage Campaign** across **3 biomes**:
   - **Lethra Sub-Ice** — frictionless **frost slicks** (low traction and coast drag).
   - **Emberveil Rift** — **thermal surges** every 14 s (rock walls block surge heat) and burning **cinder fissures**.
@@ -65,6 +66,23 @@ All controls route through Godot's `InputMap` (`InputSetup`) into a device-indep
 | Results / Pause: Hub (or new sector in quick mode) | `N` | `Y` / Triangle |
 | Mute / unmute audio | `M` | `Back` / Select |
 
+### Touch (landscape phones & tablets)
+
+Hold your device in **landscape** (a rotate prompt appears in portrait on mobile browsers). In **Settings → Touch Controls**, `Auto` (default) shows touch controls immediately on mobile browsers/devices or on the first screen touch on hybrid laptops; `On` forces them visible (also lets a mouse drive the virtual stick for testing); `Off` hides them. **Touch UI Scale** adjusts control size (`1.0×`, `1.25×` default, `1.5×`). Keyboard, mouse and gamepad continue to work alongside touch.
+
+| Action | Touch |
+| --- | --- |
+| Menus: select & confirm | Tap a tab, card, ship/module/upgrade row or Settings row (press + release inside the same item; swiping away cancels) |
+| Sanctuary: inspect resident | Tap a filter/biome button, or tap directly near a swimmer in the lagoon |
+| Fly / aim cutter | Touch & drag anywhere in the **lower-left zone** — a floating thumbstick appears under your thumb (18% deadzone, diagonal clamped to 1× speed) |
+| Forward cutter / disarm pods | **Hold CUT** (bottom-right) with your right thumb while steering with your left; sliding your thumb off CUT stops cutting immediately |
+| Board wildlife / unload at dock | Tap contextual **BOARD / UNLOAD** button (lights up and shows berth cost when in range; shows `FULL` / `2 BERTHS` if hold space is insufficient) |
+| Sonar pulse | Tap **SONAR** (radial ring shows cooldown and remaining seconds) |
+| Cycle ship at Relay Dock | Tap **SHIP** (Campaign/Quick only; active at the dock with an empty hold) |
+| Pause / resume / restart / abandon / mute | Tap **❚❚ PAUSE** (below the top mission bar), then tap **Resume**, **Restart**, **Abandon**, or **Sound** |
+| Endless boon draft | Tap a boon card once to select, tap it again (or **Descend**) to descend; tap **Extract & Bank** to bank 100% salvage |
+| Results | Tap **Next Mission** / **Retry** / **Command Hub** on the results card |
+
 ## How an expedition works
 
 1. **Launch from Relay Dock.** Your ship lamp and forward cone reveal tunnels; explored passages stay dimly remembered in the world and on the sector chart.
@@ -77,15 +95,15 @@ All controls route through Godot's `InputMap` (`InputSetup`) into a device-indep
 
 ## Run acceptance tests
 
-The headless suite covers all Phase 1–4 checks in `ACCEPTANCE_TESTS.md`: 100-seed repeatability/reachability, 30 vs 120 FPS fixed-tick parity, gas conservation, collision, fog/minimap/sonar intel rules, biome hazards, wildlife archetypes, effective stats, save clamping/quarantine/idempotency, Command Hub flow, and full-flight autopilots on both free seeds and hazard campaign stages:
+The headless suite covers all Phase 1–4 + mobile checks in `ACCEPTANCE_TESTS.md`: 100-seed repeatability/reachability, 30 vs 120 FPS fixed-tick parity, gas conservation, collision, fog/minimap/sonar intel rules, biome hazards, wildlife archetypes, effective stats, save clamping/quarantine/idempotency, Command Hub flow, real multi-touch event dispatch + overlays + menu taps + a touch-only full expedition, and full-flight autopilots on both free seeds and hazard campaign stages:
 
 ```bash
 godot --headless --path . --script res://tests/run_tests.gd
 # Run selected checks:
-godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,wildlife,hazards,endless,save,hub
+godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,wildlife,hazards,endless,save,hub,touch
 ```
 
-Current baseline (`f8a8219`): **23 / 23 checks passing (3,397 assertions, ~31 s, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
+Current baseline (mobile controls update): **24 / 24 checks passing (3,452 assertions, ~37 s, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
 
 ## Play online (GitHub Pages)
 
@@ -94,7 +112,7 @@ Live deployment: **https://mccarthyah.github.io/Deepreach/**
 `.github/workflows/deploy-pages.yml` builds and publishes the game with GitHub Actions (`build_type=workflow`, no `gh-pages` branch or committed binaries needed):
 
 1. Downloads the official pinned **Godot `4.7.2-stable`** Linux editor and export templates from `godotengine/godot` releases (cached by build hash) and fails fast if the engine hash differs from `4.7.2.stable.official.ed1daf0bf`.
-2. Imports resources and runs the full **23-check headless acceptance suite** — a failing test blocks deployment.
+2. Imports resources and runs the full **24-check headless acceptance suite** — a failing test blocks deployment.
 3. Exports the official **single-threaded Web** release (`variant/thread_support=false`, which works on GitHub Pages without custom COOP/COEP headers) plus `.nojekyll`, and deploys via `actions/upload-pages-artifact` + `actions/deploy-pages`.
 
 Pushes to `main` deploy automatically once merged; pushes to `arena/6952a071-deepreach` run the full build + test + Web export validation gate. Maintainers can also run **Actions → Test & Deploy to GitHub Pages → Run workflow** on `main`. If Pages is ever reset in repository settings, set **Settings → Pages → Build and deployment → Source: GitHub Actions**.
@@ -112,14 +130,14 @@ OUT_DIR=/tmp/deepreach-web \
 PORT=8060 python3 tools/serve_web.py /tmp/deepreach-web
 ```
 
-Then open `http://localhost:8060` (or the Arena live-preview URL for port `8060`) and click the viewport to focus keyboard/gamepad input. Build outputs and downloaded toolchains are gitignored (`/build/`, `/google_drive/`, `.godot/`).
+Then open `http://localhost:8060` (or the Arena live-preview URL for port `8060`) and click the viewport to focus keyboard/gamepad input — or open it on a phone/tablet in landscape to play with touch controls. Build outputs and downloaded toolchains are gitignored (`/build/`, `/google_drive/`, `.godot/`).
 
 ## Repository layout
 
 - `sim/` — rendering-independent generation, terrain, gas, fog, wildlife, hazards, effective `ShipStats`, `RunConfig` and fixed-tick `ExpeditionSim`
 - `meta/` — campaign missions, endless scaling, upgrade/boon catalogs, resident name forge and atomic `ProfileSave`
 - `data/` — immutable `MaterialDef`, `ShipLoadout`, `BiomeDef`, `EquipmentDef` and `WildlifeDef` resources
-- `presentation/` — world renderer (`CavernView`), instrument HUD (`HUD`), Command Hub (`MenuScreen`), lagoon (`SanctuaryView`), procedural audio (`SynthAudio`) and `expedition_scene.tscn`
+- `presentation/` — world renderer (`CavernView`), instrument HUD (`HUD`), touch adapter (`TouchControls`), Command Hub (`MenuScreen`), lagoon (`SanctuaryView`), procedural audio (`SynthAudio`) and `expedition_scene.tscn`
 - `main.gd`, `main.tscn`, `expedition.gd` — game shell, save ownership and expedition controller
 - `tests/` — headless acceptance runner and fixtures
 - `tools/` — InputMap persistence, web export script/shell and preview server

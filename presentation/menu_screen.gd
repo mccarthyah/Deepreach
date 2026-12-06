@@ -51,6 +51,7 @@ var _input_lock: float = 0.0
 var _hold_dir := Vector2i.ZERO
 var _hold_time: float = 0.0
 var _hotspots: Array[Dictionary] = []
+var _touch_claim: Dictionary = {} # {"id": int, "rect": Rect2, "start": Vector2, "click": Callable}
 var _hub_lagoon: SanctuaryView
 var _sanctuary_lagoon: SanctuaryView
 var _missions: Array[MissionDef] = []
@@ -59,7 +60,10 @@ var _equipment: Array[EquipmentDef] = []
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_STOP
-	set_anchors_preset(Control.PRESET_FULL_RECT)
+	# Top-level under CanvasLayer (no Control parent): size explicitly from viewport.
+	set_anchors_preset(Control.PRESET_TOP_LEFT)
+	_sync_viewport_size()
+	get_viewport().size_changed.connect(_sync_viewport_size)
 	_font = ThemeDB.fallback_font
 	_missions = CampaignCatalog.missions()
 	_ships = GameRules.load_ships()
@@ -76,6 +80,11 @@ func _ready() -> void:
 	_sanctuary_lagoon.size = Vector2(912, 292)
 	add_child(_sanctuary_lagoon)
 	_sync_views()
+
+func _sync_viewport_size() -> void:
+	var vp := get_viewport_rect().size
+	if vp.x > 0.0 and vp.y > 0.0 and size != vp:
+		set_deferred(&"size", vp)
 
 func setup(save: ProfileSave, sfx: SynthAudio) -> void:
 	profile = save
@@ -102,6 +111,7 @@ func show_screen(next_screen: int, keep_cursor: bool = false) -> void:
 	if screen == Screen.CAMPAIGN and not keep_cursor and profile != null:
 		campaign_cursor = _next_campaign_stage() - 1
 	confirm_reset = false
+	_touch_claim.clear()
 	_input_lock = 0.12
 	_sync_views()
 	refresh()
@@ -160,19 +170,60 @@ func _unhandled_input(event: InputEvent) -> void:
 func _gui_input(event: InputEvent) -> void:
 	if _input_lock > 0.0:
 		return
-	if event is InputEventMouseMotion:
+	if event is InputEventScreenTouch:
+		var st := event as InputEventScreenTouch
+		if st.pressed and not st.canceled:
+			var spot := hotspot_at(st.position)
+			if not spot.is_empty():
+				_touch_claim = {"id": st.index, "rect": spot["rect"], "start": st.position, "click": spot["click"]}
+				if (spot["hover"] as Callable).is_valid():
+					(spot["hover"] as Callable).call()
+				accept_event()
+		elif not _touch_claim.is_empty() and int(_touch_claim["id"]) == st.index:
+			var claim := _touch_claim.duplicate()
+			_touch_claim.clear()
+			accept_event()
+			if not st.canceled and (claim["rect"] as Rect2).has_point(st.position):
+				# Re-resolve by rect so callbacks stay fresh after redraws.
+				var current := hotspot_at(st.position)
+				if not current.is_empty() and current["rect"] == claim["rect"]:
+					if screen == Screen.SANCTUARY and _sanctuary_lagoon.get_rect().has_point(st.position):
+						sanctuary_focus = 1
+						if _sanctuary_lagoon.select_nearest(st.position - _sanctuary_lagoon.position) >= 0:
+							_play(&"ui", -4.0)
+					else:
+						(current["click"] as Callable).call()
+	elif event is InputEventScreenDrag:
+		var sd := event as InputEventScreenDrag
+		if not _touch_claim.is_empty() and int(_touch_claim["id"]) == sd.index:
+			if sd.position.distance_to(_touch_claim["start"] as Vector2) > 24.0 or not (_touch_claim["rect"] as Rect2).has_point(sd.position):
+				_touch_claim.clear()
+				accept_event()
+	elif event is InputEventMouseMotion:
 		for spot in _hotspots:
 			if (spot["rect"] as Rect2).has_point(event.position) and (spot["hover"] as Callable).is_valid():
 				(spot["hover"] as Callable).call()
 	elif event is InputEventMouseButton:
 		var mb := event as InputEventMouseButton
+		if mb.device == InputEvent.DEVICE_ID_EMULATION:
+			return
 		if mb.button_index == MOUSE_BUTTON_LEFT and mb.pressed:
-			for i in range(_hotspots.size() - 1, -1, -1):
-				var spot := _hotspots[i]
-				if (spot["rect"] as Rect2).has_point(mb.position):
+			var spot := hotspot_at(mb.position)
+			if not spot.is_empty():
+				if screen == Screen.SANCTUARY and _sanctuary_lagoon.get_rect().has_point(mb.position):
+					sanctuary_focus = 1
+					if _sanctuary_lagoon.select_nearest(mb.position - _sanctuary_lagoon.position) >= 0:
+						_play(&"ui", -4.0)
+				else:
 					(spot["click"] as Callable).call()
-					accept_event()
-					return
+				accept_event()
+
+func hotspot_at(pos: Vector2) -> Dictionary:
+	for i in range(_hotspots.size() - 1, -1, -1):
+		var spot := _hotspots[i]
+		if (spot["rect"] as Rect2).has_point(pos):
+			return spot
+	return {}
 
 func _process_global_input() -> void:
 	if Input.is_action_just_pressed("menu_next_tab"):
@@ -338,9 +389,20 @@ func _refresh_sanctuary_filter() -> void:
 	_sanctuary_lagoon.selected_index = 0
 	_sanctuary_lagoon.set_entries(profile.sanctuary_entries(FILTER_IDS[sanctuary_filter_idx]))
 
+const TOUCH_MODES: Array[String] = ["auto", "on", "off"]
+const TOUCH_SCALES: Array[float] = [1.0, 1.25, 1.5]
+
+func _cycle_touch_scale(current: float, delta: int) -> float:
+	var idx := 1
+	for i in range(TOUCH_SCALES.size()):
+		if is_equal_approx(TOUCH_SCALES[i], current):
+			idx = i
+			break
+	return TOUCH_SCALES[posmod(idx + delta, TOUCH_SCALES.size())]
+
 func _process_settings(dir: Vector2i) -> void:
 	if dir.y != 0:
-		settings_cursor = clampi(settings_cursor + dir.y, 0, 3)
+		settings_cursor = clampi(settings_cursor + dir.y, 0, 5)
 		confirm_reset = false
 		_play(&"ui", -5.0)
 	var s := profile.settings()
@@ -356,19 +418,19 @@ func _process_settings(dir: Vector2i) -> void:
 			profile.update_setting("screen_shake", not bool(s["screen_shake"]))
 		profile_changed.emit()
 		_play(&"ui")
-	elif settings_cursor == 3 and _confirm_pressed():
-		if not confirm_reset:
-			confirm_reset = true
-			_play(&"warning")
-			set_notice("Press Confirm again within 4 seconds to erase ALL progress.")
-			_countdown_reset()
-		else:
-			profile.reset_all()
-			confirm_reset = false
-			_play(&"defeat", -6.0)
-			set_notice("Profile reset to factory defaults.")
-			profile_changed.emit()
-			refresh()
+	elif settings_cursor == 3 and (dir.x != 0 or _confirm_pressed()):
+		var step := dir.x if dir.x != 0 else 1
+		var idx := maxi(0, TOUCH_MODES.find(String(s["touch_mode"])))
+		profile.update_setting("touch_mode", TOUCH_MODES[posmod(idx + step, TOUCH_MODES.size())])
+		profile_changed.emit()
+		_play(&"ui")
+	elif settings_cursor == 4 and (dir.x != 0 or _confirm_pressed()):
+		var step_scale := dir.x if dir.x != 0 else 1
+		profile.update_setting("touch_scale", _cycle_touch_scale(float(s["touch_scale"]), step_scale))
+		profile_changed.emit()
+		_play(&"ui")
+	elif settings_cursor == 5 and _confirm_pressed():
+		_confirm_reset_step()
 
 func _countdown_reset() -> void:
 	var token := Time.get_ticks_msec()
@@ -387,8 +449,9 @@ func _draw() -> void:
 	if profile == null or _font == null:
 		return
 	_hotspots.clear()
-	var w := size.x
-	var h := size.y
+	var dims := size if size.x > 0.0 and size.y > 0.0 else get_viewport_rect().size
+	var w := dims.x
+	var h := dims.y
 	# Deep command backdrop with drifting motes.
 	for band in range(6):
 		draw_rect(Rect2(0, h * float(band) / 6.0, w, h / 6.0 + 1.0), Color("#091a26").lerp(Color("#040a12"), float(band) / 5.0))
@@ -681,8 +744,16 @@ func _draw_sanctuary() -> void:
 				_play(&"ui"),
 			"hover": Callable(),
 		})
-	_t(Vector2(936, 102), "↑↓ filter/residents · ◀▶ browse", 10, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
-	draw_rect(Rect2(24, 122, 912, 292), MINT if sanctuary_focus == 1 else PANEL_BORDER, false, 1.5 if sanctuary_focus == 1 else 1.0)
+	_t(Vector2(936, 102), "↑↓ filter/residents · ◀▶ or tap a swimmer", 10, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	var lagoon_rect := Rect2(24, 122, 912, 292)
+	draw_rect(lagoon_rect, MINT if sanctuary_focus == 1 else PANEL_BORDER, false, 1.5 if sanctuary_focus == 1 else 1.0)
+	_hotspots.append({
+		"rect": lagoon_rect,
+		"click": func() -> void:
+			sanctuary_focus = 1
+			_play(&"ui", -4.0),
+		"hover": Callable(),
+	})
 
 	var detail := Rect2(24, 424, 912, 64)
 	_panel(detail, PANEL_BORDER)
@@ -714,14 +785,15 @@ func _draw_help() -> void:
 		["Tab / LB", "Cycle unlocked ships at dock (empty hold)"],
 		["Esc / Start", "Pause · resume · restart · abandon"],
 		["M / Back", "Mute or unmute audio"],
+		["Touch (landscape)", "Left drag flies · right thumb: CUT / BOARD / SONAR"],
 	]
 	for i in range(controls.size()):
-		var y := 56.0 + float(i) * 30.0
-		_t(left.position + Vector2(16, y), controls[i][0], 12, AMBER)
-		_t(left.position + Vector2(16, y + 14), controls[i][1], 10, TEXT_MAIN)
+		var y := 54.0 + float(i) * 27.0
+		_t(left.position + Vector2(16, y), controls[i][0], 11, AMBER)
+		_t(left.position + Vector2(16, y + 13), controls[i][1], 10, TEXT_MAIN)
 	var tips := _wrap("Loop: rescue wildlife within range, manage berth weight, and unload at Relay Dock for +15 hull each. Stars reward finishing at ≥50% hull and under par time. Animals delivered before a hull loss still reach the Sanctuary.", 10, 408.0)
 	for l in range(tips.size()):
-		_t(left.position + Vector2(16, 282 + float(l) * 15.0), tips[l], 10, TEXT_DIM)
+		_t(left.position + Vector2(16, 282 + float(l) * 14.0), tips[l], 10, TEXT_DIM)
 
 	var right := Rect2(480, 84, 456, 404)
 	_panel(right, PANEL_BORDER)
@@ -752,59 +824,71 @@ func _draw_settings() -> void:
 	_t(Vector2(44, 114), "SETTINGS & SAVE DATA", 16, MINT)
 	_t(Vector2(916, 114), "Saved automatically to local profile (schema %d)" % GameRules.SAVE_SCHEMA, 10, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 
+	var raw_touch_scale := float(s["touch_scale"])
+	var scale_label := "1.25×" if is_equal_approx(raw_touch_scale, 1.25) else ("1.5×" if raw_touch_scale > 1.25 else "1.0×")
 	var rows: Array[Array] = [
 		["Master Volume", "%d%%" % roundi(float(s["volume"]) * 100.0), "◀ ▶ adjust by 10%"],
-		["Mute Audio", "MUTED" if bool(s["muted"]) else "ON", "Enter or ◀ ▶ toggle"],
-		["Screen Shake", "ON" if bool(s["screen_shake"]) else "OFF", "Enter or ◀ ▶ toggle"],
+		["Mute Audio", "MUTED" if bool(s["muted"]) else "ON", "Tap / Enter / ◀ ▶ toggle"],
+		["Screen Shake", "ON" if bool(s["screen_shake"]) else "OFF", "Tap / Enter / ◀ ▶ toggle"],
+		["Touch Controls", String(s["touch_mode"]).to_upper(), "Auto shows on mobile or first touch · On forces · Off hides"],
+		["Touch UI Scale", scale_label, "Sizes thumbstick & action buttons (1.0× / 1.25× / 1.5×)"],
 		["Reset All Progress", "ERASE SAVE" if not confirm_reset else "CONFIRM ERASE?", "Clears campaign, salvage, upgrades & sanctuary"],
 	]
 	for i in range(rows.size()):
-		var rect := Rect2(44, 136 + i * 68, 872, 56)
+		var rect := Rect2(44, 126 + i * 50, 872, 44)
 		var selected := i == settings_cursor
+		var is_reset := i == 5
 		draw_rect(rect, Color(0.08, 0.16, 0.21, 0.9) if selected else Color(0.04, 0.08, 0.12, 0.9))
-		draw_rect(rect, (CORAL if i == 3 and confirm_reset else MINT) if selected else PANEL_BORDER, false, 1.5 if selected else 1.0)
-		_t(rect.position + Vector2(16, 24), String(rows[i][0]), 14, CORAL if i == 3 else TEXT_MAIN)
-		_t(rect.position + Vector2(16, 43), String(rows[i][2]), 10, TEXT_DIM)
-		_t(Vector2(rect.end.x - 16, rect.position.y + 32), String(rows[i][1]), 15, CORAL if i == 3 else AMBER, HORIZONTAL_ALIGNMENT_RIGHT)
+		draw_rect(rect, (CORAL if is_reset and confirm_reset else MINT) if selected else PANEL_BORDER, false, 1.5 if selected else 1.0)
+		_t(rect.position + Vector2(14, 18), String(rows[i][0]), 13, CORAL if is_reset else TEXT_MAIN)
+		_t(rect.position + Vector2(14, 35), String(rows[i][2]), 10, TEXT_DIM)
+		_t(Vector2(rect.end.x - 14, rect.position.y + 26), String(rows[i][1]), 14, CORAL if is_reset else AMBER, HORIZONTAL_ALIGNMENT_RIGHT)
 		if i == 0:
-			var bar := Rect2(rect.position + Vector2(560, 40), Vector2(296, 4))
+			var bar := Rect2(rect.position + Vector2(560, 35), Vector2(296, 4))
 			draw_rect(bar, Color(0.12, 0.20, 0.26))
 			draw_rect(Rect2(bar.position, Vector2(bar.size.x * float(s["volume"]), bar.size.y)), MINT)
 		var idx := i
 		_hotspots.append({
 			"rect": rect,
-			"click": func() -> void:
-				settings_cursor = idx
-				if idx == 0:
-					var next_v := fposmod(float(profile.settings()["volume"]) + 0.1, 1.1)
-					profile.update_setting("volume", clampf(snappedf(next_v, 0.1), 0.0, 1.0))
-					profile_changed.emit()
-				else:
-					_process_settings(Vector2i(1 if idx < 3 else 0, 0)) if idx < 3 else _activate_setting_confirm(),
+			"click": func() -> void: _tap_setting_row(idx),
 			"hover": func() -> void: settings_cursor = idx,
 		})
 
-	_t(Vector2(44, 432), "Profile: %d lifetime rescues · %d campaign stages cleared · %d endless runs" % [
+	_t(Vector2(44, 444), "Profile: %d lifetime rescues · %d campaign stages cleared · %d endless runs" % [
 		int(profile.data["lifetime_rescued"]), profile.completed_stages(), int(profile.data["endless"]["runs"])
-	], 11, TEXT_DIM)
-	_t(Vector2(44, 458), "Engine %s · Generator v%d · Sim v%d" % [GameRules.engine_string(), GameRules.GENERATOR_VERSION, GameRules.SIM_VERSION], 10, TEXT_DIM)
+	], 10, TEXT_DIM)
+	_t(Vector2(44, 466), "Engine %s · Generator v%d · Sim v%d" % [GameRules.engine_string(), GameRules.GENERATOR_VERSION, GameRules.SIM_VERSION], 10, TEXT_DIM)
 
-func _activate_setting_confirm() -> void:
-	# Route mouse click on reset row through the same two-step guard.
+func _tap_setting_row(idx: int) -> void:
+	settings_cursor = idx
+	confirm_reset = false
+	if idx == 0:
+		var next_v := fposmod(float(profile.settings()["volume"]) + 0.1, 1.1)
+		profile.update_setting("volume", clampf(snappedf(next_v, 0.1), 0.0, 1.0))
+		profile_changed.emit()
+		_play(&"ui")
+	elif idx == 5:
+		_confirm_reset_step()
+	else:
+		_process_settings(Vector2i(1, 0))
+
+func _confirm_reset_step() -> void:
 	if not confirm_reset:
 		confirm_reset = true
-		set_notice("Click or press Confirm again within 4 seconds to erase ALL progress.")
+		_play(&"warning")
+		set_notice("Tap or press Confirm again within 4 seconds to erase ALL progress.")
 		_countdown_reset()
 	else:
 		profile.reset_all()
 		confirm_reset = false
+		_play(&"defeat", -6.0)
 		set_notice("Profile reset to factory defaults.")
 		profile_changed.emit()
 		refresh()
 
 func _draw_bottom_bar(w: float, h: float) -> void:
 	draw_line(Vector2(24, h - 36), Vector2(w - 24, h - 36), PANEL_BORDER, 1.0)
-	var hint := "↑↓ / WASD / Stick Navigate   ·   Enter / E / A Confirm   ·   Esc / B Back   ·   1-6 Tabs   ·   Mouse Click"
+	var hint := "Tap to select & confirm   ·   ↑↓ / WASD / Stick Navigate   ·   Enter / A Confirm   ·   Esc / B Back"
 	_t(Vector2(24, h - 14), hint, 10, TEXT_DIM)
 	if notice_time > 0.0:
 		var col := Color(AMBER, clampf(notice_time / 0.4, 0.0, 1.0))

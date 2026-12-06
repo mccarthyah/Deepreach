@@ -24,17 +24,28 @@ class MenuIntroOverlay extends Control:
 
 	func _ready() -> void:
 		mouse_filter = Control.MOUSE_FILTER_STOP
-		set_anchors_preset(Control.PRESET_FULL_RECT)
+		set_anchors_preset(Control.PRESET_TOP_LEFT)
+		_sync_size()
+		get_viewport().size_changed.connect(_sync_size)
 		_font = ThemeDB.fallback_font
+
+	func _sync_size() -> void:
+		var vp := get_viewport_rect().size
+		if vp.x > 0.0 and vp.y > 0.0 and size != vp:
+			set_deferred(&"size", vp)
 
 	func _gui_input(event: InputEvent) -> void:
 		if event is InputEventMouseButton and (event as InputEventMouseButton).pressed:
 			dismissed = true
 			accept_event()
+		elif event is InputEventScreenTouch and not (event as InputEventScreenTouch).pressed:
+			dismissed = true
+			accept_event()
 
 	func _draw() -> void:
-		draw_rect(Rect2(Vector2.ZERO, size), Color(0.01, 0.025, 0.04, 0.72))
-		var rect := Rect2(Vector2((size.x - 560.0) * 0.5, (size.y - 230.0) * 0.5), Vector2(560, 230))
+		var dims := size if size.x > 0.0 and size.y > 0.0 else get_viewport_rect().size
+		draw_rect(Rect2(Vector2.ZERO, dims), Color(0.01, 0.025, 0.04, 0.72))
+		var rect := Rect2(Vector2((dims.x - 560.0) * 0.5, (dims.y - 230.0) * 0.5), Vector2(560, 230))
 		draw_rect(rect, Color(0.04, 0.09, 0.13, 0.97))
 		draw_rect(rect, Color("#83f5db"), false, 1.5)
 		_s(rect.position + Vector2(24, 34), title, 19, Color("#83f5db"))
@@ -48,7 +59,7 @@ class MenuIntroOverlay extends Control:
 		]
 		for i in range(lines.size()):
 			_s(rect.position + Vector2(24, 66 + float(i) * 21.0), lines[i], 12, Color("#d9f2f2") if i != 2 else Color("#7fa3b0"))
-		_s(rect.position + Vector2(24, 208), "[Enter / E / A / Click]  Enter Command Hub", 12, Color("#ffcd77"))
+		_s(rect.position + Vector2(24, 208), "[Enter / E / A / Click / Tap]  Enter Command Hub", 12, Color("#ffcd77"))
 
 	func _s(pos: Vector2, text: String, font_size: int, col: Color) -> void:
 		draw_string(_font, pos, text, HORIZONTAL_ALIGNMENT_LEFT, -1, font_size, col)
@@ -99,6 +110,7 @@ func _sync_settings() -> void:
 	if expedition != null:
 		expedition.apply_audio_settings(vol, muted)
 		expedition.screen_shake = bool(settings["screen_shake"])
+		expedition.apply_touch_settings(String(settings["touch_mode"]), float(settings["touch_scale"]))
 
 func allowed_ship_ids() -> Array[StringName]:
 	var ids: Array[StringName] = []
@@ -146,6 +158,7 @@ func _open_expedition(cfg: RunConfig) -> void:
 	expedition.retry_mission_requested.connect(_on_retry_mission)
 	expedition.next_mission_requested.connect(_on_next_mission)
 	expedition.new_endless_requested.connect(_on_new_endless)
+	expedition.mute_toggled.connect(func(is_muted: bool) -> void: profile.update_setting("muted", is_muted))
 	expedition.screen_shake = bool(profile.settings()["screen_shake"])
 	expedition.launch(cfg, true)
 	_sync_settings()

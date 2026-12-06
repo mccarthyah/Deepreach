@@ -98,16 +98,11 @@ func _draw() -> void:
 		var entry_idx := i if entries.size() <= max_drawn else int(float(i) * float(entries.size()) / float(drawn))
 		var entry: Dictionary = entries[entry_idx]
 		var uid := String(entry.get("uid", str(entry_idx)))
-		var hash := NameForge.fnv1a(uid)
-		var dir_sign := 1.0 if ((hash >> 3) & 1) == 0 else -1.0
-		var speed := 16.0 + float(hash % 15)
-		var span := w + 70.0
-		var raw_x := float((hash >> 6) % 1000) / 1000.0 * span + time * speed * dir_sign
-		var x := fposmod(raw_x, span) - 35.0
-		var depth_band := 0.20 + 0.60 * float((hash >> 18) % 1000) / 1000.0
-		var y := h * depth_band + sin(time * (0.8 + float((hash >> 28) % 5) * 0.14) + float(i)) * (6.0 if compact else 11.0)
-		var scale_f := (0.62 if compact else 0.85) + depth_band * 0.35
-		var pos := Vector2(x, y)
+		var pose := swimmer_pose(entry_idx, i)
+		var dir_sign: float = pose["dir"]
+		var depth_band: float = pose["depth"]
+		var scale_f: float = pose["scale"]
+		var pos: Vector2 = pose["pos"]
 		var def := GameRules.wildlife_def(int(entry.get("archetype", 0)))
 		var body := NameForge.apply_tint(def.body_color, float(entry.get("tint", 0.0)))
 		var fin := Color(body.lightened(0.2), 0.72)
@@ -122,6 +117,40 @@ func _draw() -> void:
 				var lx := clampf(pos.x - tw * 0.5, 6.0, w - tw - 6.0)
 				var ly := clampf(pos.y - 26.0, 14.0, h - 8.0)
 				draw_string(_font, Vector2(lx, ly), label, HORIZONTAL_ALIGNMENT_LEFT, -1, 11, Color("#d9fff5"))
+
+func swimmer_pose(entry_idx: int, draw_slot: int) -> Dictionary:
+	var w := size.x
+	var h := size.y
+	var entry: Dictionary = entries[entry_idx]
+	var uid := String(entry.get("uid", str(entry_idx)))
+	var hash := NameForge.fnv1a(uid)
+	var dir_sign := 1.0 if ((hash >> 3) & 1) == 0 else -1.0
+	var speed := 16.0 + float(hash % 15)
+	var span := w + 70.0
+	var raw_x := float((hash >> 6) % 1000) / 1000.0 * span + time * speed * dir_sign
+	var x := fposmod(raw_x, span) - 35.0
+	var depth_band := 0.20 + 0.60 * float((hash >> 18) % 1000) / 1000.0
+	var y := h * depth_band + sin(time * (0.8 + float((hash >> 28) % 5) * 0.14) + float(draw_slot)) * (6.0 if compact else 11.0)
+	var scale_f := (0.62 if compact else 0.85) + depth_band * 0.35
+	return {"pos": Vector2(x, y), "dir": dir_sign, "depth": depth_band, "scale": scale_f}
+
+## Returns the entry index nearest to a local tap/click within max_dist, or -1.
+func select_nearest(local_pos: Vector2, max_dist: float = 30.0) -> int:
+	if compact or entries.is_empty():
+		return -1
+	var max_drawn := mini(entries.size(), 36)
+	var best := -1
+	var best_dist := max_dist
+	for i in range(max_drawn):
+		var entry_idx := i if entries.size() <= max_drawn else int(float(i) * float(entries.size()) / float(max_drawn))
+		var pos: Vector2 = swimmer_pose(entry_idx, i)["pos"]
+		var d := pos.distance_to(local_pos)
+		if d <= best_dist:
+			best_dist = d
+			best = entry_idx
+	if best >= 0:
+		selected_index = best
+	return best
 
 func _draw_swimmer(pos: Vector2, dir_sign: float, scale_f: float, archetype: int, body: Color, fin: Color, eye: Color, seed_phase: float) -> void:
 	draw_texture_rect(_glow, Rect2(pos - Vector2(26, 26) * scale_f, Vector2(52, 52) * scale_f), false, Color(body, 0.16))
