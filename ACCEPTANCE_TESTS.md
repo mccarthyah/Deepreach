@@ -15,3 +15,10 @@ Phase 1 checks are pending implementation. Run simulation checks headlessly and 
 | Fog and lighting | Fly past a corner then return. Walls occlude newly visible cells. Explored floor persists, undiscovered floor is concealed and the ship light makes nearby terrain readable. |
 | Minimap | Explore one branch and cut a wall in view. The map marks visited geometry, updates the visible opening and tracks the ship and dock. Unseen rooms, gas and wildlife stay hidden. |
 | Retry | After winning or losing, retry the same seed and start a fresh expedition. Verify terrain edits, exploration, cargo, hull and gas reset. Same-seed retry reconstructs the initial layout. |
+
+## Dock extension checks
+
+- At the dock with an empty hold, cycle Kestrel, Morrow, Flint and back to Kestrel. The HUD updates the ship and hold capacity.
+- Leave the dock and attempt to switch. Return with cargo and try again. In both cases the active ship stays selected.
+- Board three wildlife on Morrow and attempt a fourth. Deliver the three, then board the last one. Verify the expedition still completes at four delivered.
+- Enter the dock with damage and unload. Hull increases by 15 per delivered grazer up to 100. Interacting again with an empty hold adds no hull.

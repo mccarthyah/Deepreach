@@ -2,7 +2,11 @@ extends Node2D
 
 const SIZE := Vector2i(48, 32)
 const CELL := 28
-const CAPACITY := 2
+const LOADOUTS := [
+	{"name": "Kestrel", "hold": 2, "speed": 265.0, "cutter": 1.0, "filter": 0.20},
+	{"name": "Morrow", "hold": 3, "speed": 190.0, "cutter": 0.80, "filter": 0.20},
+	{"name": "Flint", "hold": 2, "speed": 215.0, "cutter": 1.65, "filter": 0.31},
+]
 const DOCK := Vector2i(5, 5)
 
 var terrain := PackedByteArray()
@@ -14,6 +18,7 @@ var wildlife: Array[Vector2i] = []
 var vents: Array[Vector2i] = []
 var walls: Dictionary = {}
 var seed_value := 3071
+var loadout_index := 0
 var carried := 0
 var delivered := 0
 var hull := 100.0
@@ -27,7 +32,7 @@ var status := ""
 @onready var hud: Label = $Interface/HUD
 
 func _ready() -> void:
-	for action in ["left", "right", "up", "down", "rescue", "cut", "pause_run", "retry", "new_run"]:
+	for action in ["left", "right", "up", "down", "rescue", "cut", "pause_run", "retry", "new_run", "loadout"]:
 		InputMap.add_action(action)
 	bind_key("left", KEY_A)
 	bind_key("left", KEY_LEFT)
@@ -42,6 +47,7 @@ func _ready() -> void:
 	bind_key("pause_run", KEY_ESCAPE)
 	bind_key("retry", KEY_R)
 	bind_key("new_run", KEY_N)
+	bind_key("loadout", KEY_TAB)
 	bind_axis("left", JOY_AXIS_LEFT_X, -1)
 	bind_axis("right", JOY_AXIS_LEFT_X, 1)
 	bind_axis("up", JOY_AXIS_LEFT_Y, -1)
@@ -51,6 +57,7 @@ func _ready() -> void:
 	bind_button("pause_run", JOY_BUTTON_START)
 	bind_button("retry", JOY_BUTTON_X)
 	bind_button("new_run", JOY_BUTTON_Y)
+	bind_button("loadout", JOY_BUTTON_LEFT_SHOULDER)
 	start_run()
 
 func bind_key(action: String, key: Key) -> void:
@@ -170,10 +177,12 @@ func _physics_process(delta: float) -> void:
 	if Input.is_action_just_pressed("pause_run"):
 		paused = not paused
 	if not paused and hull > 0.0 and delivered < 4:
+		if Input.is_action_just_pressed("loadout"):
+			cycle_loadout()
 		var direction := Input.get_vector("left", "right", "up", "down")
 		if direction.length_squared() > 0.01:
 			heading = direction.normalized()
-		ship.velocity = ship.velocity.move_toward(direction * 235.0, 1050.0 * delta)
+		ship.velocity = ship.velocity.move_toward(direction * float(LOADOUTS[loadout_index]["speed"]), 1050.0 * delta)
 		ship.move_and_slide()
 		if Input.is_action_just_pressed("rescue"):
 			interact()
@@ -186,7 +195,7 @@ func _physics_process(delta: float) -> void:
 			gas_clock -= 0.1
 			step_gas()
 			var concentration := gas[index(world_cell(ship.position))]
-			hull = maxf(0.0, hull - maxf(0.0, concentration - 0.20) * 3.5)
+			hull = maxf(0.0, hull - maxf(0.0, concentration - float(LOADOUTS[loadout_index]["filter"])) * 3.5)
 		update_visibility()
 	update_hud()
 	queue_redraw()
@@ -194,15 +203,32 @@ func _physics_process(delta: float) -> void:
 func world_cell(point: Vector2) -> Vector2i:
 	return Vector2i(floori(point.x / CELL), floori(point.y / CELL))
 
+func at_dock() -> bool:
+	return ship.position.distance_to(center(DOCK)) < 45.0
+
+func cargo_capacity() -> int:
+	return int(LOADOUTS[loadout_index]["hold"])
+
+func cycle_loadout() -> void:
+	if not at_dock() or carried > 0:
+		status = "Unload at Relay Dock to change ships"
+		return
+	loadout_index = (loadout_index + 1) % LOADOUTS.size()
+	status = "%s ready" % LOADOUTS[loadout_index]["name"]
+
 func interact() -> void:
-	if ship.position.distance_to(center(DOCK)) < 45.0:
-		status = "Transfer complete" if carried > 0 else "Dock ready"
+	if at_dock():
+		if carried > 0:
+			hull = minf(100.0, hull + 15.0 * carried)
+			status = "Cargo delivered. Dock service complete."
+		else:
+			status = "Dock ready. Tab / LB changes ship."
 		delivered += carried
 		carried = 0
 		return
 	for i in range(wildlife.size()):
 		if ship.position.distance_to(center(wildlife[i])) <= 34.0:
-			if carried < CAPACITY:
+			if carried < cargo_capacity():
 				wildlife.remove_at(i)
 				carried += 1
 				status = "Glowfin aboard"
@@ -220,7 +246,7 @@ func cut_wall(delta: float) -> void:
 		if terrain[i] == 0:
 			continue
 		if terrain[i] != 3:
-			durability[i] -= delta
+			durability[i] -= delta * float(LOADOUTS[loadout_index]["cutter"])
 			if durability[i] <= 0.0:
 				terrain[i] = 0
 				var wall: StaticBody2D = walls[cell]
@@ -279,7 +305,7 @@ func update_hud() -> void:
 		message = "Hull lost. Press R / X to retry."
 	elif delivered == 4:
 		message = "Expedition complete. All glowfins safe."
-	hud.text = "DEEPREACH   •   RELAY DOCK     |     SEED %d\nHULL %d%%      GAS %d%%      HOLD %d / %d      SAFE %d / 4\n%s\nWASD / Stick   •   E / A Rescue   •   Space / RT Cut\nEsc / Start Pause   •   R / X Retry   •   N / Y New seed" % [seed_value, ceili(hull), roundi(gas[index(world_cell(ship.position))] * 100.0), carried, CAPACITY, delivered, message]
+	hud.text = "DEEPREACH   •   %s     |     SEED %d\nHULL %d%%      GAS %d%%      HOLD %d / %d      SAFE %d / 4\n%s\nWASD / Stick   •   E / A Rescue   •   Space / RT Cut\nEsc / Start Pause   •   R / X Retry   •   N / Y New seed   •   Tab / LB Ship at dock" % [LOADOUTS[loadout_index]["name"], seed_value, ceili(hull), roundi(gas[index(world_cell(ship.position))] * 100.0), carried, cargo_capacity(), delivered, message]
 	$Interface/Map.queue_redraw()
 
 func _draw() -> void:

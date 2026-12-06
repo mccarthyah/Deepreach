@@ -13,3 +13,7 @@ Keep the ship, rescue targets and extraction beacon separately identifiable by s
 ## Later development
 
 Expand expeditions with ship classes, equipment, upgrades, biomes and mission variants. The sanctuary gives delivered wildlife a persistent home. A campaign links authored objectives across generated sectors. Endless mode uses a separate progression and escalating conditions. Desktop keyboard and controller come first. Touch controls and mobile builds follow.
+
+## Dock loadouts
+
+Kestrel is the fastest ship and has two berths. Morrow trades speed for a third berth. Flint keeps two berths and carries a stronger cutter and gas filter. Change ships at Relay Dock with an empty hold. Each delivered grazer restores up to 15 hull points during unloading.
