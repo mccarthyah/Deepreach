@@ -12,10 +12,13 @@ const MINT := Color("#83f5db")
 const AMBER := Color("#ffcd77")
 const CORAL := Color("#ff8577")
 const PINK := Color("#eea0cd")
+const PAUSE_CARD_SIZE := Vector2(500.0, 356.0)
 
 var sim: ExpeditionSim
 var muted: bool = false
 var managed_by_hub: bool = false
+var view_25d: bool = true
+var detail_label: String = "Auto"
 var settlement: Dictionary = {}
 var draft_cursor: int = 0
 var overlay_locked: bool = false
@@ -28,13 +31,24 @@ var _font: Font
 var _map_snapshot: Dictionary = {}
 
 ## Single source of truth for overlay button rects (drawn + touch/mouse hit-tested).
-static func pause_regions(w: float, h: float, managed_by_hub: bool, is_muted: bool) -> Array[Dictionary]:
-	var origin := Vector2((w - 500.0) * 0.5, (h - 320.0) * 0.5)
+## Optional trailing args keep legacy 4-arg callers valid; indices 0..3 keep their
+## original action order while [4]/[5] add live View (V) and 3D Detail (FX) switches.
+static func pause_regions(
+	w: float,
+	h: float,
+	managed_by_hub: bool,
+	is_muted: bool,
+	view_25d: bool = true,
+	detail_label: String = "Auto"
+) -> Array[Dictionary]:
+	var origin := Vector2((w - PAUSE_CARD_SIZE.x) * 0.5, (h - PAUSE_CARD_SIZE.y) * 0.5)
 	return [
-		{"rect": Rect2(origin + Vector2(24, 214), Vector2(216, 38)), "action": &"resume", "index": 0, "key": "Esc / E", "label": "Resume", "color": MINT},
-		{"rect": Rect2(origin + Vector2(256, 214), Vector2(220, 38)), "action": &"retry", "index": 0, "key": "R / X", "label": "Restart", "color": TEXT_MAIN},
-		{"rect": Rect2(origin + Vector2(24, 262), Vector2(300, 36)), "action": &"abandon", "index": 0, "key": "N / Y", "label": "Abandon to Command Hub" if managed_by_hub else "New sector", "color": CORAL if managed_by_hub else TEXT_MAIN},
-		{"rect": Rect2(origin + Vector2(340, 262), Vector2(136, 36)), "action": &"toggle_mute", "index": 0, "key": "M", "label": "MUTED" if is_muted else "Sound ON", "color": AMBER if is_muted else TEXT_DIM},
+		{"rect": Rect2(origin + Vector2(24, 250), Vector2(216, 38)), "action": &"resume", "index": 0, "key": "Esc / E", "label": "Resume", "color": MINT},
+		{"rect": Rect2(origin + Vector2(256, 250), Vector2(220, 38)), "action": &"retry", "index": 0, "key": "R / X", "label": "Restart", "color": TEXT_MAIN},
+		{"rect": Rect2(origin + Vector2(24, 298), Vector2(300, 36)), "action": &"abandon", "index": 0, "key": "N / Y", "label": "Abandon to Command Hub" if managed_by_hub else "New sector", "color": CORAL if managed_by_hub else TEXT_MAIN},
+		{"rect": Rect2(origin + Vector2(340, 298), Vector2(136, 36)), "action": &"toggle_mute", "index": 0, "key": "M", "label": "MUTED" if is_muted else "Sound ON", "color": AMBER if is_muted else TEXT_DIM},
+		{"rect": Rect2(origin + Vector2(24, 202), Vector2(216, 38)), "action": &"toggle_view", "index": 0, "key": "V", "label": "2.5D Depth" if view_25d else "Classic 2D", "color": MINT if view_25d else AMBER},
+		{"rect": Rect2(origin + Vector2(256, 202), Vector2(220, 38)), "action": &"cycle_detail", "index": 0, "key": "FX", "label": "3D FX: %s" % detail_label if view_25d else "FX: %s (2D)" % detail_label, "color": TEXT_MAIN if view_25d else TEXT_DIM},
 	]
 
 static func draft_regions(w: float, h: float, choice_count: int, accrued_salvage: int, next_depth: int) -> Array[Dictionary]:
@@ -385,9 +399,10 @@ func _draw_mission_banner(w: float) -> void:
 
 func _draw_pause_overlay(w: float, h: float) -> void:
 	draw_rect(Rect2(0, 0, w, h), Color(0.015, 0.03, 0.05, 0.76))
-	var rect := Rect2(Vector2((w - 500.0) * 0.5, (h - 320.0) * 0.5), Vector2(500, 320))
+	var rect := Rect2(Vector2((w - PAUSE_CARD_SIZE.x) * 0.5, (h - PAUSE_CARD_SIZE.y) * 0.5), PAUSE_CARD_SIZE)
 	_panel(rect, MINT)
 	_text(rect.position + Vector2(24, 34), "EXPEDITION PAUSED", 20, MINT)
+	_text(Vector2(rect.end.x - 24, rect.position.y + 33), "2.5D · %s FX" % detail_label if view_25d else "CLASSIC 2D", 11, MINT if view_25d else AMBER, HORIZONTAL_ALIGNMENT_RIGHT)
 	var st := sim.stats
 	_text(rect.position + Vector2(24, 56), "%s · %s · %s" % [st.display_name, st.equipment_name, sim.biome.display_name], 12, TEXT_DIM)
 
@@ -397,15 +412,16 @@ func _draw_pause_overlay(w: float, h: float) -> void:
 		["Max hull", "%d" % roundi(st.hull_max), "Dock repair", "+%d / animal" % roundi(st.dock_repair_per_grazer)],
 	]
 	for i in range(rows.size()):
-		var y := 92.0 + float(i) * 26.0
+		var y := 84.0 + float(i) * 24.0
 		_text(rect.position + Vector2(24, y), rows[i][0], 11, TEXT_DIM)
 		_text(rect.position + Vector2(110, y), rows[i][1], 12, TEXT_MAIN)
 		_text(rect.position + Vector2(260, y), rows[i][2], 11, TEXT_DIM)
 		_text(rect.position + Vector2(345, y), rows[i][3], 12, TEXT_MAIN)
 
 	if sim.layout.thermal_surges or sim.biome.spore_pod_count > 0 or sim.biome.frost_slick_count > 0:
-		_text(rect.position + Vector2(24, 182), "Hazards: %s" % sim.biome.hazard_summary, 11, AMBER)
-	for region in pause_regions(w, h, managed_by_hub, muted):
+		_text(rect.position + Vector2(24, 166), ("Hazards: %s" % sim.biome.hazard_summary).left(64), 10, AMBER)
+	_text(rect.position + Vector2(24, 186), "Renderer (same simulation, fog & controls — V switches live)", 10, TEXT_DIM)
+	for region in pause_regions(w, h, managed_by_hub, muted, view_25d, detail_label):
 		var r_rect: Rect2 = region["rect"]
 		var col: Color = region["color"]
 		draw_rect(r_rect, Color(0.08, 0.15, 0.20, 0.95))

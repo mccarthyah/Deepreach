@@ -34,6 +34,7 @@ static func defaults() -> Dictionary:
 		"settings": {
 			"volume": 0.8, "muted": false, "screen_shake": true,
 			"touch_mode": "auto", "touch_scale": 1.25, "seen_intro": false,
+			"view_mode": "2.5d", "detail_3d": "auto",
 		},
 	}
 
@@ -235,6 +236,12 @@ func _sanitize(input: Dictionary) -> Dictionary:
 		if not touch_mode in ["auto", "on", "off"]:
 			touch_mode = "auto"
 		var raw_scale := snappedf(clampf(float(s.get("touch_scale", 1.25)), 1.0, 1.5), 0.25)
+		var view_mode := String(s.get("view_mode", "2.5d")).to_lower()
+		if view_mode not in ["2.5d", "classic"]:
+			view_mode = "2.5d"
+		var detail_3d := String(s.get("detail_3d", "auto")).to_lower()
+		if detail_3d not in ["auto", "full", "lite"]:
+			detail_3d = "auto"
 		clean["settings"] = {
 			"volume": clampf(float(s.get("volume", 0.8)), 0.0, 1.0),
 			"muted": bool(s.get("muted", false)),
@@ -242,6 +249,8 @@ func _sanitize(input: Dictionary) -> Dictionary:
 			"touch_mode": touch_mode,
 			"touch_scale": raw_scale,
 			"seen_intro": bool(s.get("seen_intro", false)),
+			"view_mode": view_mode,
+			"detail_3d": detail_3d,
 		}
 	return clean
 

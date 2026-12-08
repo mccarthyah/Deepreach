@@ -391,6 +391,13 @@ func _refresh_sanctuary_filter() -> void:
 
 const TOUCH_MODES: Array[String] = ["auto", "on", "off"]
 const TOUCH_SCALES: Array[float] = [1.0, 1.25, 1.5]
+const VIEW_MODES: Array[String] = ["2.5d", "classic"]
+const SETTING_ROW_COUNT := 8
+const SETTING_ROW_RESET := 7
+
+## Shared layout for Settings rows (drawn, hit-tested and exercised by tests).
+static func settings_row_rect(index: int) -> Rect2:
+	return Rect2(44.0, 126.0 + float(index) * 40.0, 872.0, 36.0)
 
 func _cycle_touch_scale(current: float, delta: int) -> float:
 	var idx := 1
@@ -402,7 +409,7 @@ func _cycle_touch_scale(current: float, delta: int) -> float:
 
 func _process_settings(dir: Vector2i) -> void:
 	if dir.y != 0:
-		settings_cursor = clampi(settings_cursor + dir.y, 0, 5)
+		settings_cursor = clampi(settings_cursor + dir.y, 0, SETTING_ROW_COUNT - 1)
 		confirm_reset = false
 		_play(&"ui", -5.0)
 	var s := profile.settings()
@@ -419,17 +426,28 @@ func _process_settings(dir: Vector2i) -> void:
 		profile_changed.emit()
 		_play(&"ui")
 	elif settings_cursor == 3 and (dir.x != 0 or _confirm_pressed()):
+		var vstep := dir.x if dir.x != 0 else 1
+		var vidx := maxi(0, VIEW_MODES.find(String(s.get("view_mode", "2.5d"))))
+		profile.update_setting("view_mode", VIEW_MODES[posmod(vidx + vstep, VIEW_MODES.size())])
+		profile_changed.emit()
+		_play(&"ui")
+	elif settings_cursor == 4 and (dir.x != 0 or _confirm_pressed()):
+		var dstep := dir.x if dir.x != 0 else 1
+		profile.update_setting("detail_3d", Cavern25Planner.cycle_detail_mode(String(s.get("detail_3d", "auto")), dstep))
+		profile_changed.emit()
+		_play(&"ui")
+	elif settings_cursor == 5 and (dir.x != 0 or _confirm_pressed()):
 		var step := dir.x if dir.x != 0 else 1
 		var idx := maxi(0, TOUCH_MODES.find(String(s["touch_mode"])))
 		profile.update_setting("touch_mode", TOUCH_MODES[posmod(idx + step, TOUCH_MODES.size())])
 		profile_changed.emit()
 		_play(&"ui")
-	elif settings_cursor == 4 and (dir.x != 0 or _confirm_pressed()):
+	elif settings_cursor == 6 and (dir.x != 0 or _confirm_pressed()):
 		var step_scale := dir.x if dir.x != 0 else 1
 		profile.update_setting("touch_scale", _cycle_touch_scale(float(s["touch_scale"]), step_scale))
 		profile_changed.emit()
 		_play(&"ui")
-	elif settings_cursor == 5 and _confirm_pressed():
+	elif settings_cursor == SETTING_ROW_RESET and _confirm_pressed():
 		_confirm_reset_step()
 
 func _countdown_reset() -> void:
@@ -785,10 +803,11 @@ func _draw_help() -> void:
 		["Tab / LB", "Cycle unlocked ships at dock (empty hold)"],
 		["Esc / Start", "Pause · resume · restart · abandon"],
 		["M / Back", "Mute or unmute audio"],
+		["V (in cave)", "Toggle 2.5D Depth / Classic 2D · Pause FX detail"],
 		["Touch (landscape)", "Left drag flies · right thumb: CUT / BOARD / SONAR"],
 	]
 	for i in range(controls.size()):
-		var y := 54.0 + float(i) * 27.0
+		var y := 52.0 + float(i) * 24.5
 		_t(left.position + Vector2(16, y), controls[i][0], 11, AMBER)
 		_t(left.position + Vector2(16, y + 13), controls[i][1], 10, TEXT_MAIN)
 	var tips := _wrap("Loop: rescue wildlife within range, manage berth weight, and unload at Relay Dock for +15 hull each. Stars reward finishing at ≥50% hull and under par time. Animals delivered before a hull loss still reach the Sanctuary.", 10, 408.0)
@@ -826,25 +845,32 @@ func _draw_settings() -> void:
 
 	var raw_touch_scale := float(s["touch_scale"])
 	var scale_label := "1.25×" if is_equal_approx(raw_touch_scale, 1.25) else ("1.5×" if raw_touch_scale > 1.25 else "1.0×")
+	var view_mode := String(s.get("view_mode", "2.5d"))
+	var detail_mode := String(s.get("detail_3d", "auto"))
+	var detail_label := detail_mode.to_upper()
+	if detail_mode == "auto":
+		detail_label = "AUTO · %s" % Cavern25Planner.resolve_detail("auto").to_upper()
 	var rows: Array[Array] = [
 		["Master Volume", "%d%%" % roundi(float(s["volume"]) * 100.0), "◀ ▶ adjust by 10%"],
 		["Mute Audio", "MUTED" if bool(s["muted"]) else "ON", "Tap / Enter / ◀ ▶ toggle"],
 		["Screen Shake", "ON" if bool(s["screen_shake"]) else "OFF", "Tap / Enter / ◀ ▶ toggle"],
+		["View Mode", "2.5D DEPTH" if view_mode == "2.5d" else "CLASSIC 2D", "3D skiff, walls & lights (V in cave) · identical sim & fog rules"],
+		["3D Detail", detail_label, "Auto: Lite on mobile web, Full on desktop · props, caustics & particle cap"],
 		["Touch Controls", String(s["touch_mode"]).to_upper(), "Auto shows on mobile or first touch · On forces · Off hides"],
 		["Touch UI Scale", scale_label, "Sizes thumbstick & action buttons (1.0× / 1.25× / 1.5×)"],
 		["Reset All Progress", "ERASE SAVE" if not confirm_reset else "CONFIRM ERASE?", "Clears campaign, salvage, upgrades & sanctuary"],
 	]
 	for i in range(rows.size()):
-		var rect := Rect2(44, 126 + i * 50, 872, 44)
+		var rect := settings_row_rect(i)
 		var selected := i == settings_cursor
-		var is_reset := i == 5
+		var is_reset := i == SETTING_ROW_RESET
 		draw_rect(rect, Color(0.08, 0.16, 0.21, 0.9) if selected else Color(0.04, 0.08, 0.12, 0.9))
 		draw_rect(rect, (CORAL if is_reset and confirm_reset else MINT) if selected else PANEL_BORDER, false, 1.5 if selected else 1.0)
-		_t(rect.position + Vector2(14, 18), String(rows[i][0]), 13, CORAL if is_reset else TEXT_MAIN)
-		_t(rect.position + Vector2(14, 35), String(rows[i][2]), 10, TEXT_DIM)
-		_t(Vector2(rect.end.x - 14, rect.position.y + 26), String(rows[i][1]), 14, CORAL if is_reset else AMBER, HORIZONTAL_ALIGNMENT_RIGHT)
+		_t(rect.position + Vector2(14, 15), String(rows[i][0]), 12, CORAL if is_reset else TEXT_MAIN)
+		_t(rect.position + Vector2(14, 30), String(rows[i][2]), 9, TEXT_DIM)
+		_t(Vector2(rect.end.x - 14, rect.position.y + 23), String(rows[i][1]), 13, CORAL if is_reset else AMBER, HORIZONTAL_ALIGNMENT_RIGHT)
 		if i == 0:
-			var bar := Rect2(rect.position + Vector2(560, 35), Vector2(296, 4))
+			var bar := Rect2(rect.position + Vector2(560, 31), Vector2(296, 3))
 			draw_rect(bar, Color(0.12, 0.20, 0.26))
 			draw_rect(Rect2(bar.position, Vector2(bar.size.x * float(s["volume"]), bar.size.y)), MINT)
 		var idx := i
@@ -854,10 +880,10 @@ func _draw_settings() -> void:
 			"hover": func() -> void: settings_cursor = idx,
 		})
 
-	_t(Vector2(44, 444), "Profile: %d lifetime rescues · %d campaign stages cleared · %d endless runs" % [
+	_t(Vector2(44, 458), "Profile: %d lifetime rescues · %d campaign stages cleared · %d endless runs" % [
 		int(profile.data["lifetime_rescued"]), profile.completed_stages(), int(profile.data["endless"]["runs"])
 	], 10, TEXT_DIM)
-	_t(Vector2(44, 466), "Engine %s · Generator v%d · Sim v%d" % [GameRules.engine_string(), GameRules.GENERATOR_VERSION, GameRules.SIM_VERSION], 10, TEXT_DIM)
+	_t(Vector2(44, 475), "Engine %s · Generator v%d · Sim v%d" % [GameRules.engine_string(), GameRules.GENERATOR_VERSION, GameRules.SIM_VERSION], 10, TEXT_DIM)
 
 func _tap_setting_row(idx: int) -> void:
 	settings_cursor = idx
@@ -867,7 +893,7 @@ func _tap_setting_row(idx: int) -> void:
 		profile.update_setting("volume", clampf(snappedf(next_v, 0.1), 0.0, 1.0))
 		profile_changed.emit()
 		_play(&"ui")
-	elif idx == 5:
+	elif idx == SETTING_ROW_RESET:
 		_confirm_reset_step()
 	else:
 		_process_settings(Vector2i(1, 0))
