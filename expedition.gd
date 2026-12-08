@@ -11,6 +11,9 @@ signal next_mission_requested(stage: int)
 signal new_endless_requested()
 signal mute_toggled(is_muted: bool)
 signal view_settings_changed(view_mode: String, detail_3d: String)
+signal camera_settings_changed(camera_preset: String, zoom: float)
+
+const CAMERA_SAVE_DEBOUNCE := 0.55
 
 @export var standalone_seed: int = GameRules.DEFAULT_SEED
 
@@ -24,7 +27,15 @@ var touch_mode: String = "auto"
 var touch_scale: float = 1.25
 var view_mode: String = "2.5d"
 var detail_3d: String = "auto"
+var camera_25d: String = "tactical"
+var zoom_25d: float = Cavern25Math.ZOOM_DEFAULT
+var camera_commit_count: int = 0
 
+var _camera_save_left: float = -1.0
+var _last_committed_preset: String = "tactical"
+var _last_committed_zoom: float = Cavern25Math.ZOOM_DEFAULT
+var _pinch_base_zoom: float = Cavern25Math.ZOOM_DEFAULT
+var _wheel_accum: float = 0.0
 var _overlay_lock: float = 0.0
 var _finish_notified: bool = false
 var _shake_strength: float = 0.0
@@ -42,6 +53,9 @@ func _ready() -> void:
 	_visual_rng.randomize()
 	InputSetup.ensure_actions()
 	touch_controls.overlay_action.connect(_on_touch_overlay_action)
+	touch_controls.pinch_started.connect(_on_pinch_started)
+	touch_controls.pinch_changed.connect(_on_pinch_changed)
+	touch_controls.pinch_ended.connect(_on_pinch_ended)
 	_apply_active_view()
 	if not GameRules.engine_matches_pin():
 		push_warning("Deepreach baseline is pinned to %s; running on %s" % [GameRules.ENGINE_PIN, GameRules.engine_string()])
@@ -54,6 +68,7 @@ func _ready() -> void:
 		launch(cfg, false)
 
 func launch(cfg: RunConfig, from_hub: bool = true) -> void:
+	commit_camera_settings()
 	managed_by_hub = from_hub
 	if sim == null:
 		sim = ExpeditionSim.new()
@@ -63,6 +78,7 @@ func launch(cfg: RunConfig, from_hub: bool = true) -> void:
 	_overlay_lock = 0.25
 	hud.managed_by_hub = from_hub
 	hud.muted = muted
+	hud.pause_cursor = 0
 	touch_controls.managed_by_hub = from_hub
 	touch_controls.mode = touch_mode
 	touch_controls.ui_scale = touch_scale
@@ -71,6 +87,12 @@ func launch(cfg: RunConfig, from_hub: bool = true) -> void:
 	hud.detail_label = detail_display_label()
 	touch_controls.view_25d = is_25d()
 	touch_controls.detail_label = detail_display_label()
+	camera_25d = Cavern25Math.sanitize_camera_preset(camera_25d)
+	zoom_25d = Cavern25Math.sanitize_zoom(zoom_25d)
+	_last_committed_preset = camera_25d
+	_last_committed_zoom = zoom_25d
+	world_25.set_camera_framing(camera_25d, zoom_25d, true)
+	_sync_camera_labels()
 	audio.set_master_volume(master_volume)
 	audio.set_muted(muted)
 	_sync_after_layout_change(true)
@@ -134,6 +156,130 @@ func cycle_detail_3d(step: int = 1) -> void:
 	hud.push_toast("3D detail: %s" % detail_display_label(), HUD.TEXT_DIM, 1.8)
 	audio.play(&"ui", -5.0)
 
+# --- 2.5D north-up zoom & Chase framing ---------------------------------------
+
+func camera_display_label() -> String:
+	return Cavern25Math.camera_preset_label(camera_25d)
+
+func camera_input_allowed() -> bool:
+	return sim != null and is_25d() and sim.run_state == ExpeditionSim.RunState.ACTIVE
+
+func apply_camera_settings(preset: String, zoom_value: float, snap: bool = false, notify_hub: bool = false) -> void:
+	var next_preset := Cavern25Math.sanitize_camera_preset(preset)
+	var next_zoom := Cavern25Math.sanitize_zoom(zoom_value)
+	var changed := next_preset != camera_25d or not is_equal_approx(next_zoom, zoom_25d)
+	camera_25d = next_preset
+	zoom_25d = next_zoom
+	if is_node_ready():
+		world_25.set_camera_framing(camera_25d, zoom_25d, snap)
+		_sync_camera_labels()
+		if changed:
+			hud.notify_camera_changed()
+	if changed and notify_hub:
+		commit_camera_settings()
+
+func adjust_zoom(steps: int) -> void:
+	if not camera_input_allowed() or steps == 0:
+		return
+	var next_zoom := Cavern25Math.step_zoom(zoom_25d, steps)
+	if is_equal_approx(next_zoom, zoom_25d):
+		hud.notify_camera_changed()
+		return
+	apply_camera_settings(camera_25d, next_zoom)
+	_camera_save_left = CAMERA_SAVE_DEBOUNCE
+
+func set_zoom_live(zoom_value: float) -> void:
+	if not camera_input_allowed():
+		return
+	var next_zoom := Cavern25Math.sanitize_zoom(zoom_value)
+	if is_equal_approx(next_zoom, zoom_25d):
+		return
+	apply_camera_settings(camera_25d, next_zoom)
+	_camera_save_left = CAMERA_SAVE_DEBOUNCE
+
+func reset_zoom() -> void:
+	if not camera_input_allowed():
+		return
+	apply_camera_settings(camera_25d, Cavern25Math.ZOOM_DEFAULT, false, true)
+	audio.play(&"ui", -6.0)
+
+func toggle_camera_preset() -> void:
+	if not camera_input_allowed():
+		return
+	var next := Cavern25Math.toggle_camera_preset(camera_25d)
+	apply_camera_settings(next, zoom_25d, false, true)
+	hud.push_toast(
+		"Chase cam · north-up · C for Tactical" if next == "chase" else "Tactical cam · north-up · C for Chase",
+		HUD.MINT if next == "chase" else HUD.TEXT_DIM, 2.0
+	)
+	audio.play(&"ui", -5.0)
+
+## Flushes any debounced framing change once (deduped against last commit).
+func commit_camera_settings() -> void:
+	_camera_save_left = -1.0
+	if camera_25d == _last_committed_preset and is_equal_approx(zoom_25d, _last_committed_zoom):
+		return
+	_last_committed_preset = camera_25d
+	_last_committed_zoom = zoom_25d
+	camera_commit_count += 1
+	camera_settings_changed.emit(camera_25d, zoom_25d)
+
+func _sync_camera_labels() -> void:
+	if hud != null:
+		hud.camera_label = camera_display_label()
+		hud.zoom_pct = Cavern25Math.zoom_percent(zoom_25d)
+		hud.queue_redraw()
+	if touch_controls != null:
+		touch_controls.camera_label = camera_display_label()
+		touch_controls.zoom_pct = Cavern25Math.zoom_percent(zoom_25d)
+
+func _on_pinch_started() -> void:
+	_pinch_base_zoom = zoom_25d
+
+func _on_pinch_changed(ratio: float) -> void:
+	if camera_input_allowed():
+		set_zoom_live(_pinch_base_zoom * ratio)
+
+func _on_pinch_ended() -> void:
+	_pinch_base_zoom = zoom_25d
+
+func _set_paused(paused: bool) -> void:
+	if sim == null or sim.run_state != ExpeditionSim.RunState.ACTIVE or paused == sim.paused:
+		return
+	touch_controls.cancel_all()
+	if paused:
+		hud.pause_cursor = 0
+	else:
+		commit_camera_settings()
+	sim.set_paused(paused)
+	audio.play(&"ui", -6.0)
+
+func _pause_regions_now() -> Array[Dictionary]:
+	var vp := get_viewport_rect().size
+	if vp.x <= 0.0 or vp.y <= 0.0:
+		vp = Vector2(960, 540)
+	return HUD.pause_regions(
+		vp.x, vp.y, managed_by_hub, muted, is_25d(),
+		detail_display_label(), camera_display_label(), Cavern25Math.zoom_percent(zoom_25d)
+	)
+
+func _move_pause_focus(dir: Vector2) -> void:
+	hud.pause_cursor = HUD.move_pause_focus(_pause_regions_now(), hud.pause_cursor, dir)
+	hud.queue_redraw()
+	audio.play(&"ui", -8.0)
+
+func _activate_pause_focus() -> void:
+	var regions := _pause_regions_now()
+	if regions.is_empty():
+		_set_paused(false)
+		return
+	var region := regions[clampi(hud.pause_cursor, 0, regions.size() - 1)]
+	if not bool(region.get("enabled", true)):
+		hud.notify_camera_changed()
+		return
+	hud.pause_cursor = 0 if region["action"] == &"resume" else hud.pause_cursor
+	_on_touch_overlay_action(region["action"], int(region["index"]))
+
 func _apply_active_view() -> void:
 	var use_25 := is_25d()
 	if world_25 != null:
@@ -144,12 +290,15 @@ func _apply_active_view() -> void:
 	world_25.set_process(use_25)
 	if sim != null:
 		if use_25:
+			world_25.set_camera_framing(camera_25d, zoom_25d, true)
 			if world_25.sim != sim:
 				world_25.bind_simulation(sim)
 			world_25.reset_camera()
 			if world_25.camera_3d != null:
 				world_25.camera_3d.make_current()
 		else:
+			if touch_controls != null and touch_controls.is_pinching():
+				touch_controls.cancel_all_gameplay()
 			world_view.bind_simulation(sim)
 			world_25.set_shake(Vector2.ZERO)
 	camera.enabled = not use_25
@@ -159,6 +308,7 @@ func _apply_active_view() -> void:
 	hud.detail_label = detail_display_label()
 	touch_controls.view_25d = use_25
 	touch_controls.detail_label = detail_display_label()
+	_sync_camera_labels()
 	hud.queue_redraw()
 	touch_controls.queue_redraw()
 
@@ -210,15 +360,21 @@ func _physics_process(delta: float) -> void:
 		_request_retry()
 		return
 	if Input.is_action_just_pressed("pause_run"):
-		sim.set_paused(not sim.paused)
-		touch_controls.cancel_all()
-		audio.play(&"ui", -6.0)
+		_set_paused(not sim.paused)
 
 	if sim.paused:
+		if Input.is_action_just_pressed("ui_up"):
+			_move_pause_focus(Vector2.UP)
+		elif Input.is_action_just_pressed("ui_down"):
+			_move_pause_focus(Vector2.DOWN)
+		elif Input.is_action_just_pressed("ui_left"):
+			_move_pause_focus(Vector2.LEFT)
+		elif Input.is_action_just_pressed("ui_right"):
+			_move_pause_focus(Vector2.RIGHT)
 		if Input.is_action_just_pressed("rescue"):
-			sim.set_paused(false)
-			touch_controls.cancel_all()
+			_activate_pause_focus()
 		elif Input.is_action_just_pressed("new_run"):
+			commit_camera_settings()
 			if managed_by_hub:
 				exit_to_hub_requested.emit()
 			else:
@@ -235,6 +391,10 @@ func _physics_process(delta: float) -> void:
 func _process(delta: float) -> void:
 	if sim == null:
 		return
+	if _camera_save_left > 0.0:
+		_camera_save_left -= maxf(delta, 0.0)
+		if _camera_save_left <= 0.0:
+			commit_camera_settings()
 	_overlay_lock = maxf(0.0, _overlay_lock - maxf(delta, GameRules.SIM_DT))
 	hud.overlay_locked = _overlay_lock > 0.0
 	hud.touch_hint = touch_controls.active
@@ -258,12 +418,56 @@ func _process(delta: float) -> void:
 func _unhandled_input(event: InputEvent) -> void:
 	if sim == null:
 		return
+	if event is InputEventMouseButton:
+		var mb := event as InputEventMouseButton
+		if mb.pressed and not sim.paused and camera_input_allowed() and _overlay_lock <= 0.0:
+			if mb.button_index == MOUSE_BUTTON_WHEEL_UP or mb.button_index == MOUSE_BUTTON_WHEEL_DOWN:
+				var dir := 1.0 if mb.button_index == MOUSE_BUTTON_WHEEL_UP else -1.0
+				# Discrete notches report factor 1.0 (or 0 in synthetic events); smooth
+				# trackpads accumulate fractional deltas without multi-step jumps.
+				var mag := clampf(mb.factor, 0.05, 1.0) if mb.factor > 0.0001 else 1.0
+				if signf(_wheel_accum) != 0.0 and signf(_wheel_accum) != dir:
+					_wheel_accum = 0.0
+				_wheel_accum += dir * mag
+				var steps := int(_wheel_accum)
+				if steps != 0:
+					_wheel_accum -= float(steps)
+					adjust_zoom(steps)
+				get_viewport().set_input_as_handled()
+				return
 	if event is InputEventKey:
 		var vk := event as InputEventKey
-		if vk.pressed and not vk.echo and vk.physical_keycode == KEY_V and sim.run_state == ExpeditionSim.RunState.ACTIVE:
+		var phys := vk.physical_keycode if vk.physical_keycode != KEY_NONE else vk.keycode
+		if vk.pressed and not vk.echo and phys == KEY_V and sim.run_state == ExpeditionSim.RunState.ACTIVE:
 			toggle_view_mode()
 			get_viewport().set_input_as_handled()
 			return
+		if vk.pressed and _overlay_lock <= 0.0 and camera_input_allowed() and not (vk.ctrl_pressed or vk.meta_pressed or vk.alt_pressed):
+			if vk.keycode == KEY_PLUS:
+				phys = KEY_EQUAL
+			match phys:
+				KEY_EQUAL, KEY_KP_ADD:
+					adjust_zoom(1)
+					if not vk.echo:
+						audio.play(&"ui", -9.0)
+					get_viewport().set_input_as_handled()
+					return
+				KEY_MINUS, KEY_KP_SUBTRACT:
+					adjust_zoom(-1)
+					if not vk.echo:
+						audio.play(&"ui", -9.0)
+					get_viewport().set_input_as_handled()
+					return
+				KEY_C:
+					if not vk.echo:
+						toggle_camera_preset()
+						get_viewport().set_input_as_handled()
+						return
+				KEY_0, KEY_KP_0:
+					if not vk.echo:
+						reset_zoom()
+						get_viewport().set_input_as_handled()
+						return
 	if _overlay_lock > 0.0:
 		return
 	if sim.run_state == ExpeditionSim.RunState.SECTOR_CLEARED and event is InputEventKey:
@@ -310,6 +514,7 @@ func _process_settlement_input() -> void:
 	if Input.is_action_just_pressed("retry"):
 		_request_retry()
 	elif managed_by_hub and (Input.is_action_just_pressed("new_run") or Input.is_action_just_pressed("pause_run")):
+		commit_camera_settings()
 		exit_to_hub_requested.emit()
 	elif not managed_by_hub and Input.is_action_just_pressed("new_run"):
 		_start_standalone(sim.seed_value + 1)
@@ -317,6 +522,7 @@ func _process_settlement_input() -> void:
 		_primary_settlement_action()
 
 func _primary_settlement_action() -> void:
+	commit_camera_settings()
 	if not managed_by_hub:
 		_start_standalone(sim.seed_value)
 		return
@@ -333,20 +539,17 @@ func _on_touch_overlay_action(action: StringName, index: int) -> void:
 		return
 	if action == &"pause_toggle":
 		if sim.run_state == ExpeditionSim.RunState.ACTIVE:
-			sim.set_paused(not sim.paused)
-			touch_controls.cancel_all()
-			audio.play(&"ui", -6.0)
+			_set_paused(not sim.paused)
 		return
 	if _overlay_lock > 0.0:
 		return
 	match action:
 		&"resume":
-			sim.set_paused(false)
-			touch_controls.cancel_all()
-			audio.play(&"ui", -6.0)
+			_set_paused(false)
 		&"retry":
 			_request_retry()
 		&"abandon", &"hub":
+			commit_camera_settings()
 			if managed_by_hub:
 				exit_to_hub_requested.emit()
 			else:
@@ -359,6 +562,16 @@ func _on_touch_overlay_action(action: StringName, index: int) -> void:
 			toggle_view_mode()
 		&"cycle_detail":
 			cycle_detail_3d(1)
+		&"cycle_camera":
+			toggle_camera_preset()
+		&"zoom_out":
+			if camera_input_allowed():
+				adjust_zoom(-1)
+				audio.play(&"ui", -8.0)
+		&"zoom_in":
+			if camera_input_allowed():
+				adjust_zoom(1)
+				audio.play(&"ui", -8.0)
 		&"boon_card":
 			if hud.draft_cursor == index:
 				_confirm_descend(index)
@@ -372,6 +585,7 @@ func _on_touch_overlay_action(action: StringName, index: int) -> void:
 				audio.play(&"deliver")
 
 func _request_retry() -> void:
+	commit_camera_settings()
 	if managed_by_hub:
 		if sim.is_endless():
 			new_endless_requested.emit()
@@ -381,6 +595,7 @@ func _request_retry() -> void:
 		_start_standalone(sim.seed_value)
 
 func _start_standalone(seed_value: int) -> void:
+	commit_camera_settings()
 	var cfg := CampaignCatalog.mission_for_stage(1).to_run_config(sim.stats.ship_id, &"standard", {})
 	cfg.mode = &"quick"
 	cfg.seed_value = seed_value

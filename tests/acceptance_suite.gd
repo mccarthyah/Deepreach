@@ -42,6 +42,8 @@ static func run_all(r: TestRunner, tree: SceneTree, filter: String = "") -> void
 		await test_touch_controls(r, tree)
 	if wanted.is_empty() or wanted.has("view25"):
 		await test_view25_presentation(r, tree)
+	if wanted.is_empty() or wanted.has("zoom25"):
+		await test_zoom25_camera(r, tree)
 
 # --- Fixtures ---------------------------------------------------------------
 
@@ -2246,8 +2248,12 @@ static func test_view25_presentation(r: TestRunner, tree: SceneTree) -> void:
 		r.expect_eq(pr_legacy[i]["action"], expected_actions[i], "legacy pause index %d action preserved" % i)
 	r.expect_eq(pr_25[4]["action"], &"toggle_view", "pause [4] toggles view")
 	r.expect_eq(pr_25[5]["action"], &"cycle_detail", "pause [5] cycles detail")
+	r.expect_eq(pr_25.size(), 9, "9 pause regions (6 renderer/run + 3 camera)")
+	r.expect_eq(pr_25[6]["action"], &"cycle_camera", "pause [6] cycles Tactical/Chase")
+	r.expect_eq(pr_25[7]["action"], &"zoom_out", "pause [7] zooms out")
+	r.expect_eq(pr_25[8]["action"], &"zoom_in", "pause [8] zooms in")
 	var card_rect := Rect2(Vector2((960 - HUD.PAUSE_CARD_SIZE.x) * 0.5, (540 - HUD.PAUSE_CARD_SIZE.y) * 0.5), HUD.PAUSE_CARD_SIZE)
-	var rects_ok := true
+	var rects_ok := HUD.PAUSE_CARD_SIZE == Vector2(500, 392)
 	for i in range(pr_25.size()):
 		var ra: Rect2 = pr_25[i]["rect"]
 		if not card_rect.encloses(ra.grow(-0.01)):
@@ -2255,7 +2261,7 @@ static func test_view25_presentation(r: TestRunner, tree: SceneTree) -> void:
 		for j in range(i + 1, pr_25.size()):
 			if ra.intersects(pr_25[j]["rect"]):
 				rects_ok = false
-	r.expect(rects_ok, "all 6 pause buttons fit 500x356 card without overlap")
+	r.expect(rects_ok, "all 9 pause buttons fit 500x392 card without overlap")
 	var srows_ok := MenuScreen.SETTING_ROW_COUNT == 8 and MenuScreen.SETTING_ROW_RESET == 7
 	var spanel := Rect2(24, 84, 912, 404)
 	for i in range(MenuScreen.SETTING_ROW_COUNT):
@@ -2334,7 +2340,7 @@ static func test_view25_presentation(r: TestRunner, tree: SceneTree) -> void:
 	lsim.set_paused(true)
 	exp._overlay_lock = 0.0
 	var pause_actions := exp.touch_controls.current_overlay_regions()
-	r.expect_eq(pause_actions.size(), 6, "touch overlay exposes all 6 pause actions")
+	r.expect_eq(pause_actions.size(), 9, "touch overlay exposes all 9 pause actions")
 	exp._on_touch_overlay_action(pause_actions[4]["action"], 0)
 	r.expect(not exp.is_25d() and lsim.paused, "pause View button switches to Classic while staying paused")
 	r.expect_eq(exp.detail_3d, "full", "precondition: Full detail before FX tap")
@@ -2376,6 +2382,476 @@ static func test_view25_presentation(r: TestRunner, tree: SceneTree) -> void:
 	r.expect_eq(String(check_save.settings()["detail_3d"]), "full", "persisted detail_3d reloads from disk")
 	check_save.delete_files()
 	r.note("%d meshes / %d tris; %d chunks; gas %dx indexed; V & Pause switch verified" % [cat.size(), total_tris, Cavern25Planner.all_chunks(GameRules.GRID_SIZE).size(), gassy_cells])
+
+
+static func test_zoom25_camera(r: TestRunner, tree: SceneTree) -> void:
+	r.begin("2.5D smooth zoom, north-up Chase, adaptive cutaway & pinch")
+	var prev_win := tree.root.size
+	tree.root.size = Vector2i(960, 540)
+	await tree.process_frame
+
+	# 1) Pure preset / zoom / frame math.
+	r.expect_eq(Cavern25Math.sanitize_camera_preset(" CHASE "), "chase", "preset sanitized case/whitespace")
+	r.expect_eq(Cavern25Math.sanitize_camera_preset("orbit"), "tactical", "unknown preset -> tactical")
+	r.expect_eq(Cavern25Math.toggle_camera_preset("tactical"), "chase", "tactical toggles to chase")
+	r.expect_eq(Cavern25Math.toggle_camera_preset("chase"), "tactical", "chase toggles to tactical")
+	r.expect_near(Cavern25Math.sanitize_zoom(NAN), 1.0, 0.0001, "NaN zoom -> 1.0")
+	r.expect_near(Cavern25Math.sanitize_zoom(INF), 1.0, 0.0001, "+Inf zoom -> 1.0")
+	r.expect_near(Cavern25Math.sanitize_zoom(-INF), 1.0, 0.0001, "-Inf zoom -> 1.0")
+	r.expect_near(Cavern25Math.sanitize_zoom(0.1), 0.85, 0.0001, "zoom clamped low to 0.85")
+	r.expect_near(Cavern25Math.sanitize_zoom(9.0), 1.80, 0.0001, "zoom clamped high to 1.80")
+	r.expect_near(Cavern25Math.sanitize_zoom(1.234), 1.23, 0.0001, "continuous pinch zoom snapped to 1%")
+	r.expect_eq(Cavern25Math.zoom_percent(1.25), 125, "zoom_percent rounds cleanly")
+	r.expect_near(Cavern25Math.step_zoom(1.0, 1), 1.05, 0.0001, "+1 step = +5%")
+	r.expect_near(Cavern25Math.step_zoom(1.0, -1), 0.95, 0.0001, "-1 step = -5%")
+	r.expect_near(Cavern25Math.step_zoom(0.85, -4), 0.85, 0.0001, "step clamps at 0.85")
+	r.expect_near(Cavern25Math.step_zoom(1.80, 4), 1.80, 0.0001, "step clamps at 1.80")
+	var steps_ok := true
+	for st in range(Cavern25Math.ZOOM_MIN_STEPS, Cavern25Math.ZOOM_MAX_STEPS + 1):
+		var z := float(st) / 20.0
+		if st > Cavern25Math.ZOOM_MIN_STEPS and not is_equal_approx(Cavern25Math.step_zoom(Cavern25Math.step_zoom(z, -1), 1), z):
+			steps_ok = false
+		if st < Cavern25Math.ZOOM_MAX_STEPS and not is_equal_approx(Cavern25Math.step_zoom(Cavern25Math.step_zoom(z, 1), -1), z):
+			steps_ok = false
+	r.expect(steps_ok, "all integer 5% steps round-trip symmetrically across 0.85..1.80")
+
+	var base_f := Cavern25Math.frame_for("tactical", 1.0)
+	r.expect_near(float(base_f["distance"]), 600.0, 0.00001, "Tactical 100% preserves 600 px distance")
+	r.expect_near(float(base_f["pitch_deg"]), 58.0, 0.00001, "Tactical 100% preserves 58 deg pitch")
+	r.expect_near(float(base_f["north_bias"]), -34.0, 0.00001, "Tactical 100% preserves -34 px north bias")
+	r.expect_near(float(base_f["fov_base"]), 48.0, 0.00001, "Tactical 100% preserves 48 deg FOV")
+
+	var mono_ok := true
+	var yaw_roll_ok := true
+	var elev_ok := true
+	for preset in ["tactical", "chase"]:
+		var prev_d := INF
+		for st in range(Cavern25Math.ZOOM_MIN_STEPS, Cavern25Math.ZOOM_MAX_STEPS + 1):
+			var f := Cavern25Math.frame_for(preset, float(st) / 20.0)
+			var d := float(f["distance"])
+			var p := float(f["pitch_deg"])
+			if d > prev_d + 0.001:
+				mono_ok = false
+			prev_d = d
+			if preset == "tactical" and (d < 319.9 or d > 720.1 or p < 49.9 or p > 60.1):
+				mono_ok = false
+			if preset == "chase" and (d < 154.9 or d > 340.1 or p < 33.9 or p > 42.1):
+				mono_ok = false
+			if d * sin(deg_to_rad(p)) < 85.0:
+				elev_ok = false
+			var focus := Vector2(500, 400)
+			var xf := Cavern25Math.camera_transform(focus, d, p)
+			var fwd := -xf.basis.z
+			# Zero yaw (fwd.x == 0) and zero roll (camera right axis stays horizontal).
+			if absf(fwd.x) > 0.0001 or absf(xf.basis.x.y) > 0.0001:
+				yaw_roll_ok = false
+		var cf := Cavern25Math.frame_for("chase", 1.0)
+		if float(cf["distance"]) >= float(base_f["distance"]) or float(cf["pitch_deg"]) >= float(base_f["pitch_deg"]):
+			mono_ok = false
+	r.expect(mono_ok, "distance decreases monotonically within preset bounds; Chase closer & lower")
+	r.expect(elev_ok, "camera elevation stays >=85 px above target (well clear of 26 px caps)")
+	r.expect(yaw_roll_ok, "every zoom/preset frame remains strictly north-up with zero roll")
+
+	# 2) Default cutaway bit-parity, north invariance, broadened Chase window & ray clearance.
+	r.expect(Cavern25Math.cutaway_window_for(58.0) == Vector2(84, 132), "58 deg window equals legacy (84,132)")
+	var ship := Vector2(640, 500)
+	var parity_max := 0.0
+	var north_ok := true
+	var bounds_h_ok := true
+	for look in [Vector2(0, -34), Vector2(-45, -102.4), Vector2(45, 34.4)]:
+		var d_cam := Cavern25Math.camera_transform(ship + look).origin
+		for dy in range(-40, 160, 4):
+			for dx in range(-128, 129, 8):
+				var cc := ship + Vector2(dx, dy)
+				for bh in [20.0, 23.0, 26.0]:
+					var legacy := Cavern25Math.cutaway_height(cc, bh, ship)
+					var cam_h := Cavern25Math.cutaway_height_for_camera(cc, bh, ship, 58.0, d_cam)
+					parity_max = maxf(parity_max, absf(legacy - cam_h))
+					if dy <= 0 and absf(cam_h - bh) > 0.0001:
+						north_ok = false
+					var ch_cam := Cavern25Math.cutaway_height_for_camera(cc, bh, ship, 34.0, d_cam)
+					if ch_cam > bh + 0.0001 or ch_cam < minf(bh, Cavern25Math.MIN_CURB_HEIGHT) - 0.0001:
+						bounds_h_ok = false
+					if dy <= 0 and absf(ch_cam - bh) > 0.0001:
+						north_ok = false
+	r.expect_eq(parity_max, 0.0, "default Tactical 100% cutaway matches PR #4 bit-for-bit")
+	r.expect(north_ok, "north-of-skiff caps never lower in any preset")
+	r.expect(bounds_h_ok, "adaptive height never exceeds base or drops below min(base, 3.5)")
+
+	var chase_f := Cavern25Math.frame_for("chase", 1.0)
+	var chase_win := Cavern25Math.cutaway_window_for(float(chase_f["pitch_deg"]))
+	r.expect(chase_win.x > 84.0 and chase_win.y > 200.0, "Chase window widens & deepens for near-lens caps")
+	var chase_cam := Cavern25Math.camera_transform(ship + Vector2(0, float(chase_f["north_bias"])), chase_f["distance"], chase_f["pitch_deg"]).origin
+	var far_south := ship + Vector2(0, 140)
+	r.expect_near(Cavern25Math.cutaway_height(far_south, 26.0, ship), 26.0, 0.001, "legacy window leaves +140 px cap at full 26")
+	r.expect(Cavern25Math.cutaway_height_for_camera(far_south, 26.0, ship, chase_f["pitch_deg"], chase_cam) <= 6.01, "Chase window lowers +140 px near-lens cap to curb")
+
+	# Synthetic low sightline: full-weight crossing cap clears by >=3 px; near feather blends smoothly.
+	var syn_target := Vector3(640, 8.5, 500)
+	var syn_cam := Vector3(640, 65.0, 600)
+	var syn_cc := Vector2(640, 520)
+	var syn_t := (syn_cc.y - syn_target.z) / (syn_cam.z - syn_target.z)
+	var syn_ray_y := lerpf(syn_target.y, syn_cam.y, syn_t)
+	var syn_h := Cavern25Math.ray_limited_height(syn_cc, 26.0, syn_target, syn_cam)
+	r.expect(syn_ray_y < 26.0 and syn_h <= syn_ray_y - Cavern25Math.RAY_CLEARANCE_MARGIN + 0.01, "ray limiter lowers a crossing 26 px cap below ray - 3 px")
+	var feather_cam := Vector3(640, 62.0, 560)
+	var feather_h := Cavern25Math.ray_limited_height(Vector2(640, 512), 26.0, syn_target, feather_cam)
+	r.expect(feather_h < 25.99 and feather_h > 16.0, "near-feather ray limit blends smoothly without a hard step")
+	r.expect_near(Cavern25Math.ray_limited_height(Vector2(640, 560), 26.0, syn_target, syn_cam), 26.0, 0.001, "ray limiter leaves clear caps untouched")
+
+	# Exhaustive valid-cell sightline sweep (cell AABB outside ship collision radius r=9).
+	var clear_ok := true
+	var min_elev_margin := INF
+	for preset in ["tactical", "chase"]:
+		for z in [0.85, 1.0, 1.4, 1.8]:
+			var f := Cavern25Math.frame_for(preset, z)
+			for look in [Vector2(0, -68.4), Vector2(-42, 0), Vector2(42, 68.4)]:
+				var fc: Vector2 = ship + look + Vector2(0, float(f["north_bias"]))
+				var cam_o := Cavern25Math.camera_transform(fc, f["distance"], f["pitch_deg"]).origin
+				var body := Vector3(ship.x, Cavern25Math.HOVER_SHIP + 1.0, ship.y)
+				var apron := Vector3(ship.x, 2.0, ship.y + 10.0)
+				for dy in range(-32, 220, 16):
+					for dx in range(-96, 97, 16):
+						var cc := ship + Vector2(dx, dy)
+						var closest := Vector2(clampf(ship.x, cc.x - 16, cc.x + 16), clampf(ship.y, cc.y - 16, cc.y + 16))
+						if closest.distance_to(ship) < GameRules.SHIP_RADIUS + 0.5:
+							continue
+						var hn := Cavern25Math.cutaway_height_for_camera(cc, 26.0, ship, f["pitch_deg"], cam_o)
+						for tgt: Vector3 in [body, apron]:
+							var dz: float = cc.y - tgt.z
+							var dzc: float = cam_o.z - tgt.z
+							if dz <= 0.0 or dzc < 30.0:
+								continue
+							var t := dz / dzc
+							if t >= 1.0:
+								continue
+							var xr := lerpf(tgt.x, cam_o.x, t)
+							if absf(cc.x - xr) > 16.0:
+								continue
+							var yr := lerpf(tgt.y, cam_o.y, t)
+							min_elev_margin = minf(min_elev_margin, yr - hn)
+							if hn > yr + 0.01:
+								clear_ok = false
+	r.expect(clear_ok and min_elev_margin > 0.0, "all placeable south wall caps clear skiff & apron sightlines (min %.2f px)" % min_elev_margin)
+
+	# 3) Pure pinch ratio & pause focus geometry.
+	r.expect_near(TouchControls.pinch_ratio(200, 204), 1.0, 0.0001, "pinch travel <=6 px deadband is neutral")
+	r.expect_near(TouchControls.pinch_ratio(200, 206.01), 1.0, 0.001, "pinch ratio continuous at deadband edge")
+	r.expect_near(TouchControls.pinch_ratio(200, 306), 1.5, 0.0001, "spread pinch scales zoom up")
+	r.expect_near(TouchControls.pinch_ratio(200, 94), 0.5, 0.0001, "close pinch scales zoom down")
+	r.expect_near(TouchControls.pinch_ratio(10, 100), 1.0, 0.0001, "tiny initial span guarded")
+	r.expect_near(TouchControls.pinch_ratio(200, 2000), 2.5, 0.0001, "pinch ratio clamped high")
+	r.expect_near(TouchControls.pinch_ratio(200, 0), 0.4, 0.0001, "pinch ratio clamped low")
+
+	var preg := HUD.pause_regions(960, 540, true, false, true, "Auto·Full", "Tactical", 100)
+	r.expect_eq(HUD.move_pause_focus(preg, 0, Vector2.UP), 6, "pause Up from Resume focuses Cam")
+	r.expect_eq(HUD.move_pause_focus(preg, 6, Vector2.UP), 4, "pause Up from Cam focuses View")
+	r.expect_eq(HUD.move_pause_focus(preg, 6, Vector2.RIGHT), 7, "pause Right from Cam focuses Zoom -")
+	r.expect_eq(HUD.move_pause_focus(preg, 7, Vector2.RIGHT), 8, "pause Right from Zoom - focuses Zoom +")
+	r.expect_eq(HUD.move_pause_focus(preg, 8, Vector2.RIGHT), 6, "pause Right at row end wraps to Cam")
+	r.expect_eq(HUD.move_pause_focus(preg, 6, Vector2.DOWN), 0, "pause Down from Cam returns to Resume")
+	var preg_2d := HUD.pause_regions(960, 540, true, false, false)
+	r.expect_eq(HUD.move_pause_focus(preg_2d, 0, Vector2.UP), 4, "Classic 2D focus skips disabled 2.5D-only camera row")
+	r.expect(not bool(preg_2d[6]["enabled"]) and not bool(preg_2d[7]["enabled"]) and not bool(preg_2d[8]["enabled"]), "Classic 2D marks camera buttons disabled")
+
+	# 4) ProfileSave sanitization & round-trip for camera_25d / zoom_25d.
+	var zpath := "user://_test_zoom25_%d.json" % Time.get_ticks_usec()
+	var zsave := ProfileSave.new(zpath)
+	zsave.delete_files()
+	var defs: Dictionary = ProfileSave.defaults()["settings"]
+	r.expect_eq(String(defs["camera_25d"]), "tactical", "default camera_25d tactical")
+	r.expect_near(float(defs["zoom_25d"]), 1.0, 0.0001, "default zoom_25d 1.0")
+	zsave.data = {"settings": {"camera_25d": "orbit", "zoom_25d": 99.0}}
+	zsave.save_to_disk()
+	zsave.load_from_disk()
+	r.expect_eq(String(zsave.settings()["camera_25d"]), "tactical", "save sanitizes bad preset")
+	r.expect_near(float(zsave.settings()["zoom_25d"]), 1.80, 0.0001, "save clamps zoom high")
+	zsave.data = {"settings": {"camera_25d": "CHASE", "zoom_25d": NAN}}
+	zsave.save_to_disk()
+	zsave.load_from_disk()
+	r.expect_eq(String(zsave.settings()["camera_25d"]), "chase", "save normalizes preset case")
+	r.expect_near(float(zsave.settings()["zoom_25d"]), 1.0, 0.0001, "save guards NaN zoom")
+	zsave.data = {"settings": {"view_mode": "2.5d"}}
+	zsave.save_to_disk()
+	zsave.load_from_disk()
+	r.expect_eq(String(zsave.settings()["camera_25d"]), "tactical", "pre-zoom save defaults preset")
+	r.expect_near(float(zsave.settings()["zoom_25d"]), 1.0, 0.0001, "pre-zoom save defaults zoom")
+	zsave.data = {"settings": {"camera_25d": "chase", "zoom_25d": 1.25}}
+	zsave.save_to_disk()
+	zsave.load_from_disk()
+	r.expect_eq(String(zsave.settings()["camera_25d"]), "chase", "save round-trips chase")
+	r.expect_near(float(zsave.settings()["zoom_25d"]), 1.25, 0.0001, "save round-trips zoom")
+	zsave.delete_files()
+
+	# 5) Live scene: wheel, +/-/0/C keys, smoothed Camera3D glide, Classic no-op, paused non-mutation.
+	var packed := ResourceLoader.load("res://presentation/expedition_scene.tscn", "PackedScene") as PackedScene
+	var exp := packed.instantiate() as ExpeditionController
+	exp.defer_standalone = true
+	tree.root.add_child(exp)
+	var cfg := CampaignCatalog.mission_for_stage(1).to_run_config(&"kestrel", &"standard", {})
+	cfg.mode = &"quick"
+	exp.launch(cfg, false)
+	exp.apply_touch_settings("auto", 1.25)
+	for _i in range(3):
+		await tree.process_frame
+	exp._overlay_lock = 0.0
+	var lsim := exp.sim
+	var w25 := exp.world_25
+	var snap0 := w25.stats_snapshot()
+	r.expect_near(float(snap0["distance"]), 600.0, 0.05, "launch snaps Tactical 100% distance")
+	r.expect_near(float(snap0["pitch_deg"]), 58.0, 0.05, "launch snaps Tactical 100% pitch")
+
+	_send_wheel(tree, MOUSE_BUTTON_WHEEL_UP)
+	_send_wheel(tree, MOUSE_BUTTON_WHEEL_UP)
+	await tree.process_frame
+	r.expect_near(exp.zoom_25d, 1.10, 0.0001, "two wheel-up notches zoom to 110%")
+	_send_wheel(tree, MOUSE_BUTTON_WHEEL_DOWN)
+	await tree.process_frame
+	r.expect_near(exp.zoom_25d, 1.05, 0.0001, "wheel-down steps back to 105%")
+	_send_key(tree, KEY_EQUAL)
+	await tree.process_frame
+	r.expect_near(exp.zoom_25d, 1.10, 0.0001, "= / + key zooms in 5%")
+	_send_key(tree, KEY_MINUS)
+	await tree.process_frame
+	r.expect_near(exp.zoom_25d, 1.05, 0.0001, "- key zooms out 5%")
+	_send_key(tree, KEY_0)
+	await tree.process_frame
+	r.expect_near(exp.zoom_25d, 1.0, 0.0001, "0 resets zoom to 100%")
+	_send_wheel(tree, MOUSE_BUTTON_WHEEL_UP, 0.5)
+	await tree.process_frame
+	r.expect_near(exp.zoom_25d, 1.0, 0.0001, "fractional trackpad wheel 0.5 accumulates without a jump")
+	_send_wheel(tree, MOUSE_BUTTON_WHEEL_UP, 0.5)
+	await tree.process_frame
+	r.expect_near(exp.zoom_25d, 1.05, 0.0001, "second 0.5 wheel tick completes one 5% step")
+	_send_key(tree, KEY_0)
+	await tree.process_frame
+	_send_key(tree, KEY_EQUAL)
+	await tree.process_frame
+	var dist_before_glide := float(w25.stats_snapshot()["distance"])
+	for _i in range(3):
+		await tree.process_frame
+	var dist_mid_glide := float(w25.stats_snapshot()["distance"])
+	r.expect(dist_before_glide > 580.0 and dist_mid_glide < dist_before_glide and dist_mid_glide > 572.0, "zoom glides smoothly instead of snapping (%.2f -> %.2f)" % [dist_before_glide, dist_mid_glide])
+
+	_send_key(tree, KEY_C)
+	await tree.process_frame
+	r.expect_eq(exp.camera_25d, "chase", "C toggles into north-up Chase")
+	r.expect_eq(exp.hud.camera_label, "Chase", "HUD camera readout updates to Chase")
+	r.expect(float(w25.stats_snapshot()["distance"]) > 400.0, "Chase switch begins gliding from current distance")
+	await tree.create_timer(0.85).timeout
+	await tree.process_frame
+	var chase_snap := w25.stats_snapshot()
+	r.expect(absf(float(chase_snap["distance"]) - 275.0 / 1.05) < 3.0 and absf(float(chase_snap["pitch_deg"]) - float(Cavern25Math.frame_for("chase", 1.05)["pitch_deg"])) < 0.3, "Chase glide converges to target distance & pitch")
+	r.expect(w25.camera_3d.current, "Camera3D remains current after preset switch")
+
+	# Paused sim state is bit-identical across zoom/preset changes & rendered frames.
+	exp._set_paused(true)
+	var tick0 := lsim.tick_count
+	var terr0 := lsim.grid.terrain_digest()
+	var seen0 := lsim.visibility.seen.duplicate()
+	var gas0 := lsim.gas.concentration.duplicate()
+	var hull0 := lsim.hull
+	var pos0 := lsim.ship_position
+	r.expect_eq(exp.hud.pause_cursor, 0, "opening pause defaults focus to Resume")
+	# Keyboard/gamepad focus: Up -> Cam [6], E activates Chase->Tactical while staying paused.
+	await _tap_action(tree, &"ui_up")
+	r.expect_eq(exp.hud.pause_cursor, 6, "ui_up moves pause focus to Cam")
+	await _tap_action(tree, &"rescue")
+	r.expect_eq(exp.camera_25d, "tactical", "E/A activates focused Cam button")
+	r.expect(lsim.paused, "activating Cam keeps expedition paused")
+	await _tap_action(tree, &"ui_right")
+	r.expect_eq(exp.hud.pause_cursor, 7, "ui_right moves pause focus from Cam to Zoom -")
+	await _tap_action(tree, &"rescue")
+	r.expect_near(exp.zoom_25d, 1.0, 0.0001, "E/A on focused Zoom - steps 105% -> 100% while paused")
+	exp._on_touch_overlay_action(&"zoom_in", 0)
+	exp._on_touch_overlay_action(&"zoom_in", 0)
+	r.expect_near(exp.zoom_25d, 1.10, 0.0001, "Pause Zoom + works live while paused")
+	var dpad_bound := false
+	for ie in InputMap.action_get_events(&"ui_up"):
+		if ie is InputEventJoypadButton and (ie as InputEventJoypadButton).button_index == JOY_BUTTON_DPAD_UP:
+			dpad_bound = true
+	r.expect(dpad_bound, "ui_up retains D-pad Up binding for controller pause focus")
+	exp.touch_controls.current_overlay_regions()
+	for _i in range(6):
+		await tree.process_frame
+	r.expect_eq(lsim.tick_count, tick0, "paused tick_count unchanged by camera input")
+	r.expect_eq(lsim.grid.terrain_digest(), terr0, "terrain digest unchanged by camera input")
+	r.expect_eq(lsim.visibility.seen, seen0, "sight field unchanged by camera input")
+	r.expect_eq(lsim.gas.concentration, gas0, "gas field unchanged by camera input")
+	r.expect_near(lsim.hull, hull0, 0.0001, "hull unchanged by camera input")
+	r.expect_eq(lsim.ship_position, pos0, "ship position unchanged by camera input")
+	# Default focus Resume + E still resumes immediately.
+	exp.hud.pause_cursor = 0
+	await _tap_action(tree, &"rescue")
+	r.expect(not lsim.paused, "default pause focus + E resumes immediately")
+
+	# Classic 2D: camera inputs are strict no-ops.
+	exp.toggle_view_mode()
+	var classic_z := exp.zoom_25d
+	var classic_p := exp.camera_25d
+	_send_wheel(tree, MOUSE_BUTTON_WHEEL_UP)
+	_send_key(tree, KEY_EQUAL)
+	_send_key(tree, KEY_C)
+	await tree.process_frame
+	r.expect(not exp.is_25d() and is_equal_approx(exp.zoom_25d, classic_z) and exp.camera_25d == classic_p, "Classic 2D ignores wheel, + and C")
+	exp.toggle_view_mode()
+	exp.apply_camera_settings("tactical", 1.0, true, false)
+	exp._set_paused(false)
+	exp._overlay_lock = 0.0
+	Input.flush_buffered_events()
+	await tree.process_frame
+
+	# 6) Live touch: steer + CUT never pinches; two world fingers pinch without stick jumps.
+	var tc := exp.touch_controls
+	_tap_touch(tree, 40, Vector2(480, 300))
+	await tree.process_frame
+	tc.cancel_all()
+	r.expect(tc.active, "touch mode active for pinch test")
+	var lay := tc.layout()
+	var s_origin := Vector2(140, 400)
+	var cut_c: Vector2 = lay["cut"]["center"]
+	var starts := [0]
+	var ends := [0]
+	tc.pinch_started.connect(func() -> void: starts[0] += 1)
+	tc.pinch_ended.connect(func() -> void: ends[0] += 1)
+
+	tc.handle_touch(true, 20, s_origin)
+	tc.handle_drag(20, s_origin + Vector2(50, 0))
+	tc.handle_touch(true, 21, cut_c)
+	r.expect(not tc.is_pinching() and tc.stick_vector().x > 0.5 and tc.is_button_held(&"cut"), "steer + CUT two-thumb play does not trigger pinch")
+	r.expect_near(exp.zoom_25d, 1.0, 0.0001, "steer + CUT leaves zoom unchanged")
+	tc.handle_touch(false, 20, s_origin)
+	tc.handle_touch(false, 21, cut_c)
+
+	var p_a := Vector2(180, 380)
+	var p_b := Vector2(380, 380)
+	tc.handle_touch(true, 22, p_a)
+	tc.handle_drag(22, p_a + Vector2(30, 0))
+	r.expect(tc.stick_vector().length() > 0.1, "first finger steers before second lands")
+	tc.handle_drag(22, p_a) # exact 200 px span at second-finger touchdown
+	tc.handle_touch(true, 23, p_b)
+	r.expect(tc.is_pinching() and starts[0] == 1, "second non-button finger starts one pinch")
+	r.expect_eq(tc.stick_vector(), Vector2.ZERO, "pinch releases floating stick cleanly")
+	p_a = Vector2(180, 380)
+	tc.handle_drag(23, p_b + Vector2(40, 0)) # span 200 -> 240: (200 + 34)/200 = 1.17
+	r.expect_near(exp.zoom_25d, 1.17, 0.0001, "pinch spread updates zoom live to 117%")
+	tc.handle_drag(22, p_a - Vector2(20, 0)) # span 260: (200 + 54)/200 = 1.27
+	r.expect_near(exp.zoom_25d, 1.27, 0.0001, "moving either pinch finger updates ratio from baseline")
+	r.expect_eq(tc.merge_command(SimCommand.new()).move, Vector2.ZERO, "merged move command is zero during pinch")
+	tc.handle_drag(22, p_a)
+	tc.handle_drag(23, p_b + Vector2(3, 0)) # span 203 within 6 px deadband -> back to 100%
+	r.expect_near(exp.zoom_25d, 1.0, 0.0001, "returning span inside deadband restores baseline zoom")
+	tc.handle_touch(false, 23, p_b + Vector2(3, 0))
+	r.expect(not tc.is_pinching() and ends[0] == 1, "lifting one pinch finger ends gesture once")
+	tc.handle_drag(22, Vector2(80, 380))
+	r.expect_eq(tc.stick_vector(), Vector2.ZERO, "remaining finger cannot snap steering after pinch")
+	tc.handle_touch(false, 22, Vector2(80, 380))
+	tc.handle_touch(true, 22, s_origin)
+	tc.handle_drag(22, s_origin + Vector2(40, 0))
+	r.expect(tc.stick_vector().x > 0.3, "fresh press after pinch steers normally")
+	tc.handle_touch(false, 22, s_origin)
+
+	# Focus loss mid-pinch cancels cleanly and emits pinch_ended exactly once.
+	var z_before_focus := exp.zoom_25d
+	tc.handle_touch(true, 24, p_a)
+	tc.handle_touch(true, 25, p_b)
+	tc.handle_drag(25, p_b + Vector2(30, 0))
+	r.expect(tc.is_pinching(), "second pinch active before focus loss")
+	var ends_before: int = ends[0]
+	tc.notification(Node.NOTIFICATION_APPLICATION_FOCUS_OUT)
+	r.expect(not tc.is_pinching() and ends[0] == ends_before + 1, "focus-out ends active pinch once")
+	r.expect_eq(tc.stick_vector(), Vector2.ZERO, "focus-out leaves zero stick")
+	r.expect(exp.zoom_25d >= z_before_focus, "focus-out keeps last valid zoom")
+
+	exp.queue_free()
+	await tree.process_frame
+
+	# 7) Hub-managed launch restore, single-write debounce & flush-on-exit persistence.
+	var gpath := "user://_test_zoom25_hub_%d.json" % Time.get_ticks_usec()
+	var game := DeepreachGame.new()
+	game.save_path_override = gpath
+	game.profile = ProfileSave.new(gpath)
+	game.profile.delete_files()
+	tree.root.add_child(game)
+	game.profile.update_setting("seen_intro", true)
+	game.profile.update_setting("view_mode", "2.5d")
+	game.profile.update_setting("camera_25d", "chase")
+	game.profile.update_setting("zoom_25d", 1.25)
+	game.start_campaign_stage(1)
+	for _i in range(3):
+		await tree.process_frame
+	r.expect(game.expedition != null, "hub expedition launched")
+	if game.expedition != null:
+		var gexp := game.expedition
+		gexp._overlay_lock = 0.0
+		r.expect_eq(gexp.camera_25d, "chase", "launch restores saved Chase preset")
+		r.expect_near(gexp.zoom_25d, 1.25, 0.0001, "launch restores saved 125% zoom")
+		r.expect_near(float(gexp.world_25.stats_snapshot()["distance"]), 220.0, 0.5, "launch snaps restored framing (275 / 1.25)")
+		var saves: Array[Array] = []
+		gexp.camera_settings_changed.connect(func(p: String, z: float) -> void: saves.append([p, z]))
+		gexp.adjust_zoom(1)
+		gexp.adjust_zoom(1)
+		gexp.adjust_zoom(1)
+		gexp.adjust_zoom(1)
+		r.expect_near(gexp.zoom_25d, 1.45, 0.0001, "burst of 4 zoom steps applies live immediately")
+		r.expect_eq(saves.size(), 0, "burst does not write synchronously per step")
+		await tree.create_timer(ExpeditionController.CAMERA_SAVE_DEBOUNCE + 0.15).timeout
+		await tree.process_frame
+		r.expect_eq(saves.size(), 1, "burst coalesces into one debounced commit")
+		r.expect_near(float(game.profile.settings()["zoom_25d"]), 1.45, 0.0001, "debounced commit writes zoom to profile")
+		gexp.adjust_zoom(-1) # 1.40, then exit before debounce fires
+		game.return_to_hub()
+		r.expect_eq(saves.size(), 2, "hub exit flushes pending zoom exactly once")
+	game.queue_free()
+	await tree.process_frame
+	var reload := ProfileSave.new(gpath)
+	reload.load_from_disk()
+	r.expect_eq(String(reload.settings()["camera_25d"]), "chase", "reloaded profile keeps Chase")
+	r.expect_near(float(reload.settings()["zoom_25d"]), 1.40, 0.0001, "reloaded profile keeps flushed 140% zoom")
+	reload.delete_files()
+
+	tree.root.size = prev_win
+	r.note("default parity 0.0; sightline margin >= %.2f px; wheel/keys/C/0, pinch & debounced save verified" % min_elev_margin)
+
+
+static func _send_wheel(tree: SceneTree, button: MouseButton, factor: float = 1.0) -> void:
+	var ev := InputEventMouseButton.new()
+	ev.button_index = button
+	ev.pressed = true
+	ev.factor = factor
+	ev.position = Vector2(480, 300)
+	ev.global_position = ev.position
+	Input.parse_input_event(ev)
+	var rel := InputEventMouseButton.new()
+	rel.button_index = button
+	rel.pressed = false
+	rel.position = ev.position
+	rel.global_position = ev.position
+	Input.parse_input_event(rel)
+	Input.flush_buffered_events()
+
+
+static func _send_key(tree: SceneTree, keycode: Key) -> void:
+	var ev := InputEventKey.new()
+	ev.keycode = keycode
+	ev.physical_keycode = keycode
+	ev.pressed = true
+	Input.parse_input_event(ev)
+	Input.flush_buffered_events()
+	var rel := InputEventKey.new()
+	rel.keycode = keycode
+	rel.physical_keycode = keycode
+	rel.pressed = false
+	Input.parse_input_event(rel)
+	Input.flush_buffered_events()
+
+
+static func _tap_action(tree: SceneTree, action: StringName) -> void:
+	Input.action_press(action)
+	await tree.physics_frame
+	await tree.physics_frame
+	Input.action_release(action)
+	await tree.physics_frame
 
 
 static func _view25_plan_digest(plan: Dictionary) -> String:
