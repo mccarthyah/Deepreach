@@ -105,7 +105,7 @@ godot --headless --path . --script res://tests/run_tests.gd
 godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,wildlife,hazards,endless,save,hub,touch,view25
 ```
 
-Current baseline (2.5D world presentation on canonical `HTML5` export profile; prior `8453f27` = 24 / 24, 3,463): **25 / 25 checks passing (3,560 assertions, ~39 s locally, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
+Current baseline (`35d0de6`, PR #4 2.5D world presentation on the canonical `HTML5` export profile; CI run `48080811898`): **25 / 25 checks passing (3,560 assertions, ~38 s locally / 81 s CI including HTML5 release export, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
 
 ## Play online (GitHub Pages)
 
