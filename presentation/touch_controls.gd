@@ -6,12 +6,17 @@ extends Control
 ## region rects drawn by HUD.
 
 signal overlay_action(action: StringName, index: int)
+signal pinch_started()
+signal pinch_changed(ratio: float)
+signal pinch_ended()
 
 const BASE_STICK_RADIUS := 56.0
 const STICK_DEADZONE := 0.18
 const MOUSE_POINTER_ID := -100
 const MIN_MARGIN := 14.0
 const MAX_MARGIN := 120.0
+const MIN_PINCH_SPAN := 24.0
+const MIN_PINCH_TRAVEL := 6.0
 
 const COL_MINT := Color("#83f5db")
 const COL_AMBER := Color("#ffcd77")
@@ -29,6 +34,8 @@ var draft_cursor: int = 0
 var muted: bool = false
 var view_25d: bool = true
 var detail_label: String = "Auto"
+var camera_label: String = "Tactical"
+var zoom_pct: int = 100
 var active: bool = false
 
 var _touch_seen: bool = false
@@ -37,6 +44,12 @@ var _stick_origin: Vector2 = Vector2.ZERO
 var _stick_pos: Vector2 = Vector2.ZERO
 var _button_owners: Dictionary = {} # StringName -> pointer id
 var _overlay_presses: Dictionary = {} # pointer id -> {"action": StringName, "index": int}
+var _world_touches: Dictionary = {} # non-button touch pointer id -> pos (pinch candidates)
+var _pinch_active: bool = false
+var _pinch_ids: Array[int] = []
+var _pinch_start_span: float = 0.0
+var _pinch_mid: Vector2 = Vector2.ZERO
+var _pinch_engaged: bool = false
 var _latched_interact: bool = false
 var _latched_sonar: bool = false
 var _latched_loadout: bool = false
@@ -145,7 +158,7 @@ func current_overlay_regions() -> Array[Dictionary]:
 		return []
 	var vp := get_viewport_rect().size
 	if sim.paused:
-		return HUD.pause_regions(vp.x, vp.y, managed_by_hub, muted, view_25d, detail_label)
+		return HUD.pause_regions(vp.x, vp.y, managed_by_hub, muted, view_25d, detail_label, camera_label, zoom_pct)
 	if sim.run_state == ExpeditionSim.RunState.SECTOR_CLEARED:
 		return HUD.draft_regions(
 			vp.x, vp.y, sim.boon_choices.size(),
@@ -170,12 +183,77 @@ func _overlay_showing() -> bool:
 	)
 
 func cancel_all() -> void:
+	_end_pinch()
+	_world_touches.clear()
 	_stick_id = -1
 	_button_owners.clear()
 	_overlay_presses.clear()
 	_latched_interact = false
 	_latched_sonar = false
 	_latched_loadout = false
+
+func is_pinching() -> bool:
+	return _pinch_active
+
+## Zero-jump deadband ratio for two-finger zoom; pure for headless tests.
+static func pinch_ratio(start_span: float, current_span: float) -> float:
+	if start_span < MIN_PINCH_SPAN:
+		return 1.0
+	var delta := current_span - start_span
+	if absf(delta) <= MIN_PINCH_TRAVEL:
+		return 1.0
+	var effective := start_span + signf(delta) * (absf(delta) - MIN_PINCH_TRAVEL)
+	return clampf(effective / start_span, 0.40, 2.50)
+
+func _can_pinch() -> bool:
+	return (
+		view_25d
+		and sim != null
+		and sim.run_state == ExpeditionSim.RunState.ACTIVE
+		and not sim.paused
+		and not overlay_locked
+	)
+
+func _begin_pinch() -> void:
+	if _pinch_active or _world_touches.size() < 2:
+		return
+	var ids := _world_touches.keys()
+	var a := int(ids[0])
+	var b := int(ids[1])
+	var pa: Vector2 = _world_touches[a]
+	var pb: Vector2 = _world_touches[b]
+	_pinch_ids = [a, b]
+	_pinch_start_span = maxf(MIN_PINCH_SPAN, pa.distance_to(pb))
+	_pinch_mid = (pa + pb) * 0.5
+	_pinch_engaged = false
+	_pinch_active = true
+	# Release floating stick cleanly so the skiff coasts without a snap on lift.
+	_stick_id = -1
+	pinch_started.emit()
+
+func _end_pinch() -> void:
+	if not _pinch_active:
+		return
+	_pinch_active = false
+	_pinch_ids.clear()
+	_pinch_engaged = false
+	_world_touches.clear()
+	_stick_id = -1
+	pinch_ended.emit()
+
+func _update_pinch() -> void:
+	if not _pinch_active or _pinch_ids.size() != 2:
+		return
+	if not _world_touches.has(_pinch_ids[0]) or not _world_touches.has(_pinch_ids[1]):
+		_end_pinch()
+		return
+	var pa: Vector2 = _world_touches[_pinch_ids[0]]
+	var pb: Vector2 = _world_touches[_pinch_ids[1]]
+	_pinch_mid = (pa + pb) * 0.5
+	var span := pa.distance_to(pb)
+	if absf(span - _pinch_start_span) > MIN_PINCH_TRAVEL:
+		_pinch_engaged = true
+	pinch_changed.emit(pinch_ratio(_pinch_start_span, span))
 
 func stick_vector() -> Vector2:
 	if _stick_id == -1:
@@ -238,6 +316,9 @@ func handle_touch(pressed: bool, id: int, pos: Vector2, canceled: bool = false, 
 			return true
 		if not active:
 			return false
+		if _pinch_active:
+			# Two world fingers own the gesture; ignore extra fingers until lift.
+			return true
 		if btn != &"":
 			_button_owners[btn] = id
 			match btn:
@@ -248,6 +329,12 @@ func handle_touch(pressed: bool, id: int, pos: Vector2, canceled: bool = false, 
 				&"ship":
 					_latched_loadout = true
 			return true
+		var in_play_area := pos.y >= 150.0 or (l["stick_zone"] as Rect2).has_point(pos)
+		if is_touch and id != MOUSE_POINTER_ID and in_play_area:
+			_world_touches[id] = pos
+			if _can_pinch() and _world_touches.size() >= 2:
+				_begin_pinch()
+				return true
 		if _stick_id == -1 and (l["stick_zone"] as Rect2).has_point(pos):
 			_stick_id = id
 			var radius: float = l["stick_radius"]
@@ -261,7 +348,11 @@ func handle_touch(pressed: bool, id: int, pos: Vector2, canceled: bool = false, 
 			return true
 		return false
 
-	var consumed := false
+	if _pinch_active:
+		if _pinch_ids.has(id) or _world_touches.has(id) or canceled:
+			_end_pinch()
+			return true
+	var consumed := _world_touches.erase(id)
 	if id == _stick_id:
 		_stick_id = -1
 		consumed = true
@@ -277,7 +368,15 @@ func handle_drag(id: int, pos: Vector2, is_touch: bool = true) -> bool:
 		active = resolve_active(mode, _touch_seen)
 	if _overlay_showing():
 		return _overlay_presses.has(id)
+	if _pinch_active:
+		if _pinch_ids.has(id):
+			_world_touches[id] = pos
+			_update_pinch()
+			return true
+		return _world_touches.has(id)
 	var consumed := false
+	if _world_touches.has(id):
+		_world_touches[id] = pos
 	if id == _stick_id:
 		_stick_pos = pos
 		consumed = true
@@ -292,6 +391,8 @@ func handle_drag(id: int, pos: Vector2, is_touch: bool = true) -> bool:
 	return consumed
 
 func cancel_all_gameplay() -> void:
+	_end_pinch()
+	_world_touches.clear()
 	_stick_id = -1
 	_button_owners.clear()
 
@@ -389,6 +490,19 @@ func _draw() -> void:
 	_draw_sonar_button(l["sonar"], s)
 	if bool(l["ship"]["visible"]):
 		_draw_ship_button(l["ship"], s)
+	if _pinch_active and _pinch_ids.size() == 2:
+		var pa: Vector2 = _world_touches.get(_pinch_ids[0], _pinch_mid)
+		var pb: Vector2 = _world_touches.get(_pinch_ids[1], _pinch_mid)
+		var col := Color(COL_MINT, 0.85 if _pinch_engaged else 0.45)
+		draw_dashed_line(pa, pb, Color(COL_MINT, 0.35), 1.5, 6.0, true)
+		for pt in [pa, pb]:
+			draw_arc(pt, 20.0, 0.0, TAU, 32, col, 2.0, true)
+			draw_circle(pt, 4.0, col)
+		if _pinch_engaged:
+			var pill := Rect2(_pinch_mid + Vector2(-58, -40), Vector2(116, 24))
+			draw_rect(pill, Color(0.03, 0.07, 0.10, 0.88))
+			draw_rect(pill, col, false, 1.0)
+			_label(pill.position + Vector2(58, 16), "ZOOM %d%%" % zoom_pct, 11, COL_MINT, HORIZONTAL_ALIGNMENT_CENTER)
 
 func _draw_pause_pill(rect: Rect2) -> void:
 	draw_rect(rect, Color(0.035, 0.065, 0.10, 0.82))

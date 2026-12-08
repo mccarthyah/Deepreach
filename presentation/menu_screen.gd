@@ -803,16 +803,18 @@ func _draw_help() -> void:
 		["Tab / LB", "Cycle unlocked ships at dock (empty hold)"],
 		["Esc / Start", "Pause · resume · restart · abandon"],
 		["M / Back", "Mute or unmute audio"],
-		["V (in cave)", "Toggle 2.5D Depth / Classic 2D · Pause FX detail"],
-		["Touch (landscape)", "Left drag flies · right thumb: CUT / BOARD / SONAR"],
+		["V (in cave)", "Toggle 2.5D Depth / Classic 2D · Pause: FX & camera"],
+		["Wheel / + − / 0 / C", "2.5D zoom 85–180% · 0 resets · C Tactical ↔ Chase"],
+		["Touch (landscape)", "Left drag flies · right actions · two-finger pinch zooms"],
+		["Paused ↑↓←→ + E / A", "Select Resume, Restart, View, FX, Cam or Zoom"],
 	]
 	for i in range(controls.size()):
-		var y := 52.0 + float(i) * 24.5
+		var y := 50.0 + float(i) * 21.0
 		_t(left.position + Vector2(16, y), controls[i][0], 11, AMBER)
-		_t(left.position + Vector2(16, y + 13), controls[i][1], 10, TEXT_MAIN)
+		_t(left.position + Vector2(16, y + 12), controls[i][1], 10, TEXT_MAIN)
 	var tips := _wrap("Loop: rescue wildlife within range, manage berth weight, and unload at Relay Dock for +15 hull each. Stars reward finishing at ≥50% hull and under par time. Animals delivered before a hull loss still reach the Sanctuary.", 10, 408.0)
 	for l in range(tips.size()):
-		_t(left.position + Vector2(16, 282 + float(l) * 14.0), tips[l], 10, TEXT_DIM)
+		_t(left.position + Vector2(16, 292 + float(l) * 13.0), tips[l], 10, TEXT_DIM)
 
 	var right := Rect2(480, 84, 456, 404)
 	_panel(right, PANEL_BORDER)
@@ -854,7 +856,7 @@ func _draw_settings() -> void:
 		["Master Volume", "%d%%" % roundi(float(s["volume"]) * 100.0), "◀ ▶ adjust by 10%"],
 		["Mute Audio", "MUTED" if bool(s["muted"]) else "ON", "Tap / Enter / ◀ ▶ toggle"],
 		["Screen Shake", "ON" if bool(s["screen_shake"]) else "OFF", "Tap / Enter / ◀ ▶ toggle"],
-		["View Mode", "2.5D DEPTH" if view_mode == "2.5d" else "CLASSIC 2D", "3D skiff, walls & lights (V in cave) · identical sim & fog rules"],
+		["View Mode", "2.5D DEPTH" if view_mode == "2.5d" else "CLASSIC 2D", "V switches · 2.5D: wheel / pinch zoom, C Chase · identical sim & fog"],
 		["3D Detail", detail_label, "Auto: Lite on mobile web, Full on desktop · props, caustics & particle cap"],
 		["Touch Controls", String(s["touch_mode"]).to_upper(), "Auto shows on mobile or first touch · On forces · Off hides"],
 		["Touch UI Scale", scale_label, "Sizes thumbstick & action buttons (1.0× / 1.25× / 1.5×)"],

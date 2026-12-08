@@ -12,13 +12,17 @@ const MINT := Color("#83f5db")
 const AMBER := Color("#ffcd77")
 const CORAL := Color("#ff8577")
 const PINK := Color("#eea0cd")
-const PAUSE_CARD_SIZE := Vector2(500.0, 356.0)
+const PAUSE_CARD_SIZE := Vector2(500.0, 392.0)
 
 var sim: ExpeditionSim
 var muted: bool = false
 var managed_by_hub: bool = false
 var view_25d: bool = true
 var detail_label: String = "Auto"
+var camera_label: String = "Tactical"
+var zoom_pct: int = 100
+var pause_cursor: int = 0
+var camera_flash: float = 0.0
 var settlement: Dictionary = {}
 var draft_cursor: int = 0
 var overlay_locked: bool = false
@@ -31,25 +35,83 @@ var _font: Font
 var _map_snapshot: Dictionary = {}
 
 ## Single source of truth for overlay button rects (drawn + touch/mouse hit-tested).
-## Optional trailing args keep legacy 4-arg callers valid; indices 0..3 keep their
-## original action order while [4]/[5] add live View (V) and 3D Detail (FX) switches.
+## Optional trailing args keep legacy callers valid; action order [0..5] is stable:
+## 0 Resume, 1 Restart, 2 Abandon, 3 Mute, 4 View (V), 5 Detail (FX), and [6..8]
+## add 2.5D Camera preset (C), Zoom − and Zoom +.
 static func pause_regions(
 	w: float,
 	h: float,
 	managed_by_hub: bool,
 	is_muted: bool,
 	view_25d: bool = true,
-	detail_label: String = "Auto"
+	detail_label: String = "Auto",
+	camera_label: String = "Tactical",
+	zoom_pct: int = 100
 ) -> Array[Dictionary]:
 	var origin := Vector2((w - PAUSE_CARD_SIZE.x) * 0.5, (h - PAUSE_CARD_SIZE.y) * 0.5)
+	var cam_col := MINT if view_25d and camera_label == "Chase" else (TEXT_MAIN if view_25d else TEXT_DIM)
 	return [
-		{"rect": Rect2(origin + Vector2(24, 250), Vector2(216, 38)), "action": &"resume", "index": 0, "key": "Esc / E", "label": "Resume", "color": MINT},
-		{"rect": Rect2(origin + Vector2(256, 250), Vector2(220, 38)), "action": &"retry", "index": 0, "key": "R / X", "label": "Restart", "color": TEXT_MAIN},
-		{"rect": Rect2(origin + Vector2(24, 298), Vector2(300, 36)), "action": &"abandon", "index": 0, "key": "N / Y", "label": "Abandon to Command Hub" if managed_by_hub else "New sector", "color": CORAL if managed_by_hub else TEXT_MAIN},
-		{"rect": Rect2(origin + Vector2(340, 298), Vector2(136, 36)), "action": &"toggle_mute", "index": 0, "key": "M", "label": "MUTED" if is_muted else "Sound ON", "color": AMBER if is_muted else TEXT_DIM},
-		{"rect": Rect2(origin + Vector2(24, 202), Vector2(216, 38)), "action": &"toggle_view", "index": 0, "key": "V", "label": "2.5D Depth" if view_25d else "Classic 2D", "color": MINT if view_25d else AMBER},
-		{"rect": Rect2(origin + Vector2(256, 202), Vector2(220, 38)), "action": &"cycle_detail", "index": 0, "key": "FX", "label": "3D FX: %s" % detail_label if view_25d else "FX: %s (2D)" % detail_label, "color": TEXT_MAIN if view_25d else TEXT_DIM},
+		{"rect": Rect2(origin + Vector2(24, 296), Vector2(216, 38)), "action": &"resume", "index": 0, "key": "Esc / E", "label": "Resume", "color": MINT, "enabled": true},
+		{"rect": Rect2(origin + Vector2(256, 296), Vector2(220, 38)), "action": &"retry", "index": 0, "key": "R / X", "label": "Restart", "color": TEXT_MAIN, "enabled": true},
+		{"rect": Rect2(origin + Vector2(24, 342), Vector2(300, 36)), "action": &"abandon", "index": 0, "key": "N / Y", "label": "Abandon to Command Hub" if managed_by_hub else "New sector", "color": CORAL if managed_by_hub else TEXT_MAIN, "enabled": true},
+		{"rect": Rect2(origin + Vector2(340, 342), Vector2(136, 36)), "action": &"toggle_mute", "index": 0, "key": "M", "label": "MUTED" if is_muted else "Sound ON", "color": AMBER if is_muted else TEXT_DIM, "enabled": true},
+		{"rect": Rect2(origin + Vector2(24, 198), Vector2(216, 36)), "action": &"toggle_view", "index": 0, "key": "V", "label": "2.5D Depth" if view_25d else "Classic 2D", "color": MINT if view_25d else AMBER, "enabled": true},
+		{"rect": Rect2(origin + Vector2(256, 198), Vector2(220, 36)), "action": &"cycle_detail", "index": 0, "key": "FX", "label": "3D FX: %s" % detail_label if view_25d else "FX: %s (2D)" % detail_label, "color": TEXT_MAIN if view_25d else TEXT_DIM, "enabled": true},
+		{"rect": Rect2(origin + Vector2(24, 252), Vector2(216, 36)), "action": &"cycle_camera", "index": 0, "key": "C", "label": ("Cam: %s" % camera_label) if view_25d else "Cam: 2.5D only", "color": cam_col, "enabled": view_25d},
+		{"rect": Rect2(origin + Vector2(256, 252), Vector2(106, 36)), "action": &"zoom_out", "index": 0, "key": "−", "label": ("Zoom %d%%" % zoom_pct) if view_25d else "2.5D only", "color": TEXT_MAIN if view_25d else TEXT_DIM, "enabled": view_25d},
+		{"rect": Rect2(origin + Vector2(370, 252), Vector2(106, 36)), "action": &"zoom_in", "index": 0, "key": "+", "label": ("In · %d%%" % zoom_pct) if view_25d else "2.5D only", "color": TEXT_MAIN if view_25d else TEXT_DIM, "enabled": view_25d},
 	]
+
+## Directional focus across pause_regions (keyboard arrows / D-pad / left stick).
+## Prefers nearest rect along dir with strong cross-axis alignment; wraps at edges.
+static func move_pause_focus(regions: Array[Dictionary], current: int, dir: Vector2) -> int:
+	if regions.is_empty():
+		return 0
+	var cur := clampi(current, 0, regions.size() - 1)
+	var unit := dir.normalized()
+	if unit.length_squared() < 0.5:
+		return cur
+	var from: Vector2 = (regions[cur]["rect"] as Rect2).get_center()
+	var best := -1
+	var best_cost := INF
+	var any_enabled := false
+	for r in regions:
+		if bool(r.get("enabled", true)):
+			any_enabled = true
+	for i in range(regions.size()):
+		if i == cur:
+			continue
+		if any_enabled and not bool(regions[i].get("enabled", true)):
+			continue
+		var d: Vector2 = (regions[i]["rect"] as Rect2).get_center() - from
+		var along := d.dot(unit)
+		if along <= 4.0:
+			continue
+		var perp := absf(d.x * unit.y - d.y * unit.x)
+		var cost := along + perp * 2.5
+		if cost < best_cost:
+			best_cost = cost
+			best = i
+	if best != -1:
+		return best
+	# Wrap to the opposite edge, keeping the closest cross-axis alignment.
+	var wrap := cur
+	var wrap_cost := INF
+	for i in range(regions.size()):
+		if i == cur:
+			continue
+		if any_enabled and not bool(regions[i].get("enabled", true)):
+			continue
+		var d: Vector2 = (regions[i]["rect"] as Rect2).get_center() - from
+		var behind := -d.dot(unit)
+		if behind <= 4.0:
+			continue
+		var perp := absf(d.x * unit.y - d.y * unit.x)
+		var cost := perp * 3.0 - behind * 0.5
+		if cost < wrap_cost:
+			wrap_cost = cost
+			wrap = i
+	return wrap
 
 static func draft_regions(w: float, h: float, choice_count: int, accrued_salvage: int, next_depth: int) -> Array[Dictionary]:
 	var origin := Vector2((w - 680.0) * 0.5, (h - 310.0) * 0.5)
@@ -152,10 +214,14 @@ func push_toast(text: String, color: Color = TEXT_MAIN, duration: float = 3.2) -
 	while toasts.size() > 3:
 		toasts.pop_front()
 
+func notify_camera_changed() -> void:
+	camera_flash = 1.4
+
 func _process(delta: float) -> void:
 	if sim == null:
 		return
 	banner_time = maxf(0.0, banner_time - delta)
+	camera_flash = maxf(0.0, camera_flash - delta)
 	for i in range(toasts.size() - 1, -1, -1):
 		toasts[i]["life"] = float(toasts[i]["life"]) - delta
 		if float(toasts[i]["life"]) <= 0.0:
@@ -180,6 +246,7 @@ func _draw() -> void:
 	_draw_mission_panel(Rect2(452, 14, 268, 104))
 	_draw_minimap_panel(Rect2(w - 224, 14, 208, 184))
 	_draw_dock_bearing(Rect2(w - 224, 204, 208, 30))
+	_draw_camera_status(Rect2(w - 224, 238, 208, 20))
 	if not touch_hint:
 		_draw_controls_hint(Vector2(16, h - 14))
 	_draw_toasts(w, h)
@@ -351,13 +418,35 @@ func _draw_dock_bearing(rect: Rect2) -> void:
 	draw_colored_polygon(PackedVector2Array([center + dir * 7.0, center - dir * 5.0 + side * 4.5, center - dir * 5.0 - side * 4.5]), MINT)
 	_text(rect.position + Vector2(32, 20), "RELAY DOCK · %d m" % roundi(to_dock.length() / 4.0), 11, TEXT_MAIN)
 
+func _draw_camera_status(rect: Rect2) -> void:
+	if not view_25d:
+		return
+	var non_default := camera_label != "Tactical" or zoom_pct != 100
+	if not non_default and camera_flash <= 0.0:
+		return
+	var alpha := 1.0 if non_default else clampf(camera_flash / 0.4, 0.0, 1.0)
+	var accent := MINT if camera_label == "Chase" else AMBER
+	if not non_default:
+		accent = TEXT_DIM
+	var border := (accent if camera_flash > 0.0 else PANEL_BORDER) * Color(1, 1, 1, 0.85 * alpha)
+	draw_rect(rect, Color(0.035, 0.065, 0.10, 0.82 * alpha))
+	draw_rect(rect, border, false, 1.0)
+	var reset_hint := "Pinch · C cam" if touch_hint else "Wheel/+− · 0 reset · C"
+	var left_text := "%s · %d%%" % [camera_label.to_upper(), zoom_pct]
+	_text(rect.position + Vector2(8, 14), left_text, 10, accent * Color(1, 1, 1, alpha))
+	_text(Vector2(rect.end.x - 8, rect.position.y + 14), reset_hint, 9, TEXT_DIM * Color(1, 1, 1, alpha), HORIZONTAL_ALIGNMENT_RIGHT)
+
 func _draw_controls_hint(pos: Vector2) -> void:
 	var hint := "WASD Fly · E Rescue · Space Cut · Q Sonar"
 	if not sim.is_endless():
 		hint += " · Tab Ship"
-	hint += " · M Sound · Esc Pause"
+	hint += " · Esc Pause"
 	_text(pos + Vector2(1, 1), hint, 11, Color(0, 0, 0, 0.75))
 	_text(pos, hint, 11, TEXT_DIM)
+	if view_25d:
+		var cam_hint := "2.5D: Wheel / + − Zoom · 0 Reset · C Chase · V 2D"
+		_text(pos + Vector2(1, -17), cam_hint, 10, Color(0, 0, 0, 0.75))
+		_text(pos + Vector2(0, -18), cam_hint, 10, Color(TEXT_DIM, 0.85))
 
 func _draw_toasts(w: float, h: float) -> void:
 	for i in range(toasts.size()):
@@ -421,13 +510,21 @@ func _draw_pause_overlay(w: float, h: float) -> void:
 	if sim.layout.thermal_surges or sim.biome.spore_pod_count > 0 or sim.biome.frost_slick_count > 0:
 		_text(rect.position + Vector2(24, 166), ("Hazards: %s" % sim.biome.hazard_summary).left(64), 10, AMBER)
 	_text(rect.position + Vector2(24, 186), "Renderer (same simulation, fog & controls — V switches live)", 10, TEXT_DIM)
-	for region in pause_regions(w, h, managed_by_hub, muted, view_25d, detail_label):
+	_text(rect.position + Vector2(24, 246), "2.5D Camera: north-up zoom + close Chase · adaptive wall cutaway", 10, TEXT_DIM)
+	_text(Vector2(rect.end.x - 24, rect.position.y + 290), "↑↓←→ select · E / A activate", 9, TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
+	var regions := pause_regions(w, h, managed_by_hub, muted, view_25d, detail_label, camera_label, zoom_pct)
+	for idx in range(regions.size()):
+		var region := regions[idx]
 		var r_rect: Rect2 = region["rect"]
 		var col: Color = region["color"]
-		draw_rect(r_rect, Color(0.08, 0.15, 0.20, 0.95))
+		var enabled := bool(region.get("enabled", true))
+		var focused := idx == pause_cursor
+		draw_rect(r_rect, Color(0.10, 0.19, 0.24, 0.97) if focused and enabled else Color(0.08, 0.15, 0.20, 0.95))
 		draw_rect(r_rect, col * Color(1, 1, 1, 0.75), false, 1.2)
-		_text(r_rect.position + Vector2(10, 23), String(region["key"]), 11, col)
-		_text(Vector2(r_rect.end.x - 10, r_rect.position.y + 23), String(region["label"]), 12, TEXT_MAIN, HORIZONTAL_ALIGNMENT_RIGHT)
+		if focused:
+			draw_rect(r_rect.grow(2.0), MINT if enabled else TEXT_DIM, false, 1.6)
+		_text(r_rect.position + Vector2(9, 22), String(region["key"]), 10, col)
+		_text(Vector2(r_rect.end.x - 9, r_rect.position.y + 22), String(region["label"]), 11 if r_rect.size.x < 150.0 else 12, TEXT_MAIN if enabled else TEXT_DIM, HORIZONTAL_ALIGNMENT_RIGHT)
 
 func _draw_boon_draft(w: float, h: float) -> void:
 	draw_rect(Rect2(0, 0, w, h), Color(0.015, 0.03, 0.05, 0.78))

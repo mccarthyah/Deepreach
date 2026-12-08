@@ -20,7 +20,7 @@ A clean-room, modern top-down sci-fi rescue game built in **Godot 4.7.2** with t
 - **Hangar** — three ships (Kestrel, Morrow, Flint), six equipment modules (Aegis Baffle, Resonance Cutter, Overdrive Coils, Cargo Compressor, Dock Nanoforge), and four 3-level permanent upgrade tracks (Thrusters, Cutter, Scrubber, Plating) with live effective-stat previews.
 - **Endless Descent** — **separate progression**: base ship stats only, escalating depths, seeded **3-card boon drafts**, and a risk/reward choice after each sector: **Descend** deeper (+20% hull service) or **Extract** to bank 100% of accrued salvage (hull loss banks only 25%).
 - **Sanctuary Lagoon** — every animal you transfer at Relay Dock (even on a failed run) joins an animated bioluminescent lagoon with a deterministic name, tint, origin biome and lifetime rescue counts.
-- **2.5D depth presentation (default)** — true 3D cavern played on the exact same 2D simulation plane: extruded chamfered bedrock / stepped shale / crystalline sinter with cutaway curbs in front of your skiff, beveled floor plates over an abyss bed, distinct 3D Kestrel / Morrow / Flint hulls with banking, hover bob, berth glow and thrusters, articulated wildlife, real skiff lamp + forward spotlight + dock light (no shadow maps), lifted corner-bilinear gas haze, 3D cutter/sonar/delivery VFX, and biome dressing (frost glaze, cinder fissures & surges, spore pods). Press **`V`** in a cave (or **Pause → View / FX**, or **Settings → View Mode / 3D Detail**) to switch live between **2.5D Depth** and **Classic 2D** (`Auto` detail picks Lite on mobile web, Full on desktop) without touching simulation, fog or minimap state.
+- **2.5D depth presentation (default)** — true 3D cavern played on the exact same 2D simulation plane: extruded chamfered bedrock / stepped shale / crystalline sinter with cutaway curbs in front of your skiff, beveled floor plates over an abyss bed, distinct 3D Kestrel / Morrow / Flint hulls with banking, hover bob, berth glow and thrusters, articulated wildlife, real skiff lamp + forward spotlight + dock light (no shadow maps), lifted corner-bilinear gas haze, 3D cutter/sonar/delivery VFX, and biome dressing (frost glaze, cinder fissures & surges, spore pods). Press **`V`** in a cave (or **Pause → View / FX**, or **Settings → View Mode / 3D Detail**) to switch live between **2.5D Depth** and **Classic 2D** (`Auto` detail picks Lite on mobile web, Full on desktop) without touching simulation, fog or minimap state. In 2.5D, smoothly zoom **85%–180%** with the **mouse wheel**, **`+` / `-`**, or a **two-finger pinch** (`0` resets to 100%), and press **`C`** (or **Pause → Cam**) to toggle between **Tactical** (`600 px`, `58°` at 100%) and a closer **north-up Chase** third-person framing (`275 px`, `38°` at 100%, down to `155 px` / `34°` at 180%). Both stay strictly north-up so WASD, stick and Sector Chart never rotate; an adaptive pitch-widened cutaway plus sightline ray-clearance keeps south wall caps from hiding the skiff, and preset + zoom persist in your local profile.
 - **Sonar pulse** — bearings to nearby wildlife and Relay Dock without revealing unexplored map cells.
 - **Safe persistent saves** — schema-1 JSON with atomic temp/backup rename, corruption quarantine, value clamping and idempotent reward settlement (`user://deepreach_profile_v1.json`; IndexedDB-backed on Web).
 
@@ -67,6 +67,10 @@ All controls route through Godot's `InputMap` (`InputSetup`) into a device-indep
 | Results / Pause: Hub (or new sector in quick mode) | `N` | `Y` / Triangle |
 | Mute / unmute audio | `M` | `Back` / Select |
 | Toggle **2.5D Depth ↔ Classic 2D** live | `V` | Pause menu → **View** / **FX** |
+| 2.5D: smooth zoom in / out (`85%–180%`) | Mouse wheel (trackpad-safe) or `+` / `=` / `-` (numpad `+` / `-`) | Pause menu → **−** / **+** |
+| 2.5D: reset zoom to `100%` | `0` (or numpad `0`) | Pause menu → **−** / **+** |
+| 2.5D: **Tactical ↔ Chase** north-up preset | `C` | Pause menu → **Cam** |
+| Paused: move focus / activate focused button | `↑ ↓ ← →` / `WASD`, then `E` (`Esc` always resumes) | Left stick / D-pad, then `A` / Cross (default focus **Resume**) |
 
 ### Touch (landscape phones & tablets)
 
@@ -81,7 +85,8 @@ Hold your device in **landscape** (a rotate prompt appears in portrait on mobile
 | Board wildlife / unload at dock | Tap contextual **BOARD / UNLOAD** button (lights up and shows berth cost when in range; shows `FULL` / `2 BERTHS` if hold space is insufficient) |
 | Sonar pulse | Tap **SONAR** (radial ring shows cooldown and remaining seconds) |
 | Cycle ship at Relay Dock | Tap **SHIP** (Campaign/Quick only; active at the dock with an empty hold) |
-| Pause / resume / restart / abandon / view / FX / mute | Tap **❚❚ PAUSE** (below the top mission bar), then tap **Resume**, **Restart**, **2.5D Depth / Classic 2D** (`View`), **3D FX** (`Auto/Full/Lite`), **Abandon**, or **Sound** |
+| 2.5D: pinch zoom | Place **two fingers** on open cave / lower play area (not on CUT / BOARD / SONAR / SHIP) and spread or pinch (`85%–180%`, 6 px travel deadband); the floating stick releases cleanly so the skiff coasts, and normal left-steer + right-action two-thumb play never triggers pinch |
+| Pause / resume / restart / abandon / view / FX / camera / mute | Tap **❚❚ PAUSE** (below the top mission bar), then tap **Resume**, **Restart**, **2.5D Depth / Classic 2D** (`View`), **3D FX** (`Auto/Full/Lite`), **Cam** (`Tactical/Chase`), **−** / **+** (`Zoom`), **Abandon**, or **Sound** |
 | Endless boon draft | Tap a boon card once to select, tap it again (or **Descend**) to descend; tap **Extract & Bank** to bank 100% salvage |
 | Results | Tap **Next Mission** / **Retry** / **Command Hub** on the results card |
 
@@ -97,15 +102,17 @@ Hold your device in **landscape** (a rotate prompt appears in portrait on mobile
 
 ## Run acceptance tests
 
-The headless suite covers all Phase 1–4 + mobile + 2.5D checks in `ACCEPTANCE_TESTS.md`: 100-seed repeatability/reachability, 30 vs 120 FPS fixed-tick parity, gas conservation, collision, fog/minimap/sonar intel rules, biome hazards, wildlife archetypes, effective stats, save clamping/quarantine/idempotency, Command Hub flow, real multi-touch event dispatch + overlays + menu taps + a touch-only full expedition, full-flight autopilots on both free seeds and hazard campaign stages, and `view25` (54 procedural meshes winding/normal/AABB-checked against Godot conventions, fog/memory & sight-edge AO isolation, indexed gas bounds, live `V`/Pause/Settings switching and sim non-mutation):
+The headless suite covers all Phase 1–4 + mobile + 2.5D checks in `ACCEPTANCE_TESTS.md`: 100-seed repeatability/reachability, 30 vs 120 FPS fixed-tick parity, gas conservation, collision, fog/minimap/sonar intel rules, biome hazards, wildlife archetypes, effective stats, save clamping/quarantine/idempotency, Command Hub flow, real multi-touch event dispatch + overlays + menu taps + a touch-only full expedition, full-flight autopilots on both free seeds and hazard campaign stages, `view25` (54 procedural meshes winding/normal/AABB-checked against Godot conventions, fog/memory & sight-edge AO isolation, indexed gas bounds, live `V`/Pause/Settings switching and sim non-mutation), and `zoom25` (bit-exact default framing/cutaway parity, north-up/zero-roll bounds across 85–180% Tactical & Chase, exhaustive placeable-cell sightline clearance, synthetic ray-limit & broadened Chase window, fractional wheel accumulation, live wheel/`+ −`/`0`/`C` & `Camera3D` glide, Classic 2D no-op, two-finger pinch vs steer+CUT non-interference & focus-out cancel, 9-button pause focus navigation, and debounced single-write profile persistence):
 
 ```bash
 godot --headless --path . --script res://tests/run_tests.gd
 # Run selected checks:
-godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,wildlife,hazards,endless,save,hub,touch,view25
+godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,wildlife,hazards,endless,save,hub,touch,view25,zoom25
 ```
 
-Current baseline (`35d0de6`, PR #4 2.5D world presentation on the canonical `HTML5` export profile; CI run `48080811898`): **25 / 25 checks passing (3,560 assertions, ~38 s locally / 81 s CI including HTML5 release export, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
+Deployed baseline (`d5d7b2a`, PR #4 2.5D world presentation on the canonical `HTML5` export profile; CI runs `48080811898` / `48081189306`, `main` deploy run `48081438190`): **25 / 25 checks passing (3,560 assertions, ~38 s locally / 81 s CI including HTML5 release export, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
+
+Working-tree verification (smooth 2.5D zoom + north-up Chase on `d5d7b2a`, `zoom25` added): **26 / 26 checks passing (3,682 assertions, ~39.7 s locally, zero errors/warnings/leaks)**; canonical `HTML5` preview pack `index.pck` `388,040 B` (`index.wasm` `39,514,754 B`) booted 120 headless frames cleanly and served HTTP 200 on port 8060.
 
 ## Play online (GitHub Pages)
 

@@ -35,6 +35,7 @@ static func defaults() -> Dictionary:
 			"volume": 0.8, "muted": false, "screen_shake": true,
 			"touch_mode": "auto", "touch_scale": 1.25, "seen_intro": false,
 			"view_mode": "2.5d", "detail_3d": "auto",
+			"camera_25d": "tactical", "zoom_25d": 1.0,
 		},
 	}
 
@@ -242,6 +243,11 @@ func _sanitize(input: Dictionary) -> Dictionary:
 		var detail_3d := String(s.get("detail_3d", "auto")).to_lower()
 		if detail_3d not in ["auto", "full", "lite"]:
 			detail_3d = "auto"
+		var camera_25d := Cavern25Math.sanitize_camera_preset(String(s.get("camera_25d", "tactical")))
+		var zoom_raw: Variant = s.get("zoom_25d", 1.0)
+		var zoom_25d := 1.0
+		if zoom_raw is float or zoom_raw is int:
+			zoom_25d = Cavern25Math.sanitize_zoom(float(zoom_raw))
 		clean["settings"] = {
 			"volume": clampf(float(s.get("volume", 0.8)), 0.0, 1.0),
 			"muted": bool(s.get("muted", false)),
@@ -251,6 +257,8 @@ func _sanitize(input: Dictionary) -> Dictionary:
 			"seen_intro": bool(s.get("seen_intro", false)),
 			"view_mode": view_mode,
 			"detail_3d": detail_3d,
+			"camera_25d": camera_25d,
+			"zoom_25d": zoom_25d,
 		}
 	return clean
 

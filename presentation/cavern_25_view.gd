@@ -90,6 +90,13 @@ var _spark_timer: float = 0.0
 var _rng := RandomNumberGenerator.new()
 var _focus_smooth := Vector2.ZERO
 var _camera_snapped: bool = false
+var camera_preset: String = "tactical"
+var zoom_level: float = Cavern25Math.ZOOM_DEFAULT
+var _frame_dist: float = Cavern25Math.CAMERA_DISTANCE
+var _frame_pitch: float = Cavern25Math.PITCH_DEG
+var _frame_north_bias: float = Cavern25Math.NORTH_BIAS
+var _frame_near: float = 8.0
+var _target_frame: Dictionary = {}
 
 func _ready() -> void:
 	_rng.randomize()
@@ -117,10 +124,31 @@ func set_detail_mode(mode: String) -> void:
 func set_shake(offset: Vector2) -> void:
 	shake_offset = offset
 
+## Sets target north-up framing; glides at FRAMING_DAMPING unless snap is set.
+func set_camera_framing(preset: String, zoom_value: float, snap: bool = false) -> void:
+	var f := Cavern25Math.frame_for(preset, zoom_value)
+	camera_preset = String(f["preset"])
+	zoom_level = float(f["zoom"])
+	_target_frame = f
+	_frame_near = float(f["near"])
+	if camera_3d != null:
+		camera_3d.near = _frame_near
+	if snap or not _camera_snapped:
+		_snap_framing()
+
+func _snap_framing() -> void:
+	if _target_frame.is_empty():
+		_target_frame = Cavern25Math.frame_for(camera_preset, zoom_level)
+	_frame_dist = float(_target_frame["distance"])
+	_frame_pitch = float(_target_frame["pitch_deg"])
+	_frame_north_bias = float(_target_frame["north_bias"])
+	_frame_near = float(_target_frame["near"])
+
 func reset_camera() -> void:
 	_camera_snapped = false
+	_snap_framing()
 	if sim != null:
-		_focus_smooth = Cavern25Math.focus_point(sim.ship_position, sim.heading, sim.ship_velocity)
+		_focus_smooth = Cavern25Math.focus_point(sim.ship_position, sim.heading, sim.ship_velocity, _frame_north_bias)
 
 func bind_simulation(simulation: ExpeditionSim) -> void:
 	sim = simulation
@@ -207,6 +235,11 @@ func stats_snapshot() -> Dictionary:
 		"meshes": _meshes.size(),
 		"animal_rigs": _animal_rigs.size(),
 		"cutaway_updates": _cutaway_updates,
+		"preset": camera_preset,
+		"zoom": zoom_level,
+		"distance": snappedf(_frame_dist, 0.01),
+		"pitch_deg": snappedf(_frame_pitch, 0.01),
+		"north_bias": snappedf(_frame_north_bias, 0.01),
 	}
 
 # --- Construction -------------------------------------------------------------
@@ -850,39 +883,49 @@ func _process(delta: float) -> void:
 		_caustic_mat.uv1_offset = Vector3(visual_time * 0.012, visual_time * 0.008, 0.0)
 
 func _update_camera(delta: float) -> void:
-	var target := Cavern25Math.focus_point(sim.ship_position, sim.heading, sim.ship_velocity)
+	if _target_frame.is_empty():
+		_target_frame = Cavern25Math.frame_for(camera_preset, zoom_level)
+	var want_dist := float(_target_frame["distance"])
+	var want_pitch := float(_target_frame["pitch_deg"])
+	var want_bias := float(_target_frame["north_bias"])
+	var target := Cavern25Math.focus_point(sim.ship_position, sim.heading, sim.ship_velocity, _frame_north_bias)
 	if not _camera_snapped:
 		_focus_smooth = target
+		_snap_framing()
 		_camera_snapped = true
 	else:
-		var weight := 1.0 - exp(-Cavern25Math.CAMERA_DAMPING * maxf(0.0, delta))
+		var dt := maxf(0.0, delta)
+		var weight := 1.0 - exp(-Cavern25Math.CAMERA_DAMPING * dt)
 		_focus_smooth = _focus_smooth.lerp(target, weight)
+		var fw := 1.0 - exp(-Cavern25Math.FRAMING_DAMPING * dt)
+		_frame_dist = lerpf(_frame_dist, want_dist, fw)
+		_frame_pitch = lerpf(_frame_pitch, want_pitch, fw)
+		_frame_north_bias = lerpf(_frame_north_bias, want_bias, fw)
 	camera_3d.transform = Cavern25Math.camera_transform(
-		_focus_smooth, Cavern25Math.CAMERA_DISTANCE, Cavern25Math.PITCH_DEG,
+		_focus_smooth, _frame_dist, _frame_pitch,
 		Cavern25Math.TARGET_Y, shake_offset
 	)
+	camera_3d.near = _frame_near
 	camera_3d.fov = lerpf(camera_3d.fov, Cavern25Math.fov_for_speed(sim.ship_velocity, sim.stats.max_speed), clampf(delta * 4.0, 0.0, 1.0))
 
 func _update_cutaway(delta: float) -> void:
 	var ship := sim.ship_position
 	_cutaway_updates = 0
 	var pad := Cavern25Planner.CHUNK_SIZE * GameRules.CELL_SIZE
-	var window := Rect2(
-		ship - Vector2(Cavern25Math.CUTAWAY_HALF_WIDTH + pad, pad),
-		Vector2((Cavern25Math.CUTAWAY_HALF_WIDTH + pad) * 2.0, Cavern25Math.CUTAWAY_DEPTH + pad * 2.0)
-	)
+	var win := Cavern25Math.cutaway_window_for(_frame_pitch)
+	var half_span := maxf(win.x + 44.0, Cavern25Math.CUTAWAY_HALF_WIDTH + 44.0) + pad
+	var depth_span := maxf(win.y + 20.0, Cavern25Math.CUTAWAY_DEPTH + 20.0) + pad * 2.0
+	var window := Rect2(ship - Vector2(half_span, pad), Vector2(half_span * 2.0, depth_span))
 	var prev_window := window
 	if _last_cutaway_ship.x < INF * 0.5:
-		prev_window = Rect2(
-			_last_cutaway_ship - Vector2(Cavern25Math.CUTAWAY_HALF_WIDTH + pad, pad),
-			window.size
-		)
+		prev_window = Rect2(_last_cutaway_ship - Vector2(half_span, pad), window.size)
 	var bounds := window.merge(prev_window)
 	var grid := sim.grid
 	var c0 := Cavern25Planner.chunk_for_cell(grid.world_to_cell(bounds.position).clamp(Vector2i.ZERO, grid.size - Vector2i.ONE))
 	var c1 := Cavern25Planner.chunk_for_cell(grid.world_to_cell(bounds.end).clamp(Vector2i.ZERO, grid.size - Vector2i.ONE))
 	var snap := _last_cutaway_ship.x >= INF * 0.5
 	var lerp_w := 1.0 if snap else clampf(maxf(0.0, delta) * 14.0, 0.0, 1.0)
+	var cam_origin := camera_3d.transform.origin
 	for cy in range(c0.y, c1.y + 1):
 		for cx in range(c0.x, c1.x + 1):
 			var cc := Vector2i(cx, cy)
@@ -891,14 +934,15 @@ func _update_cutaway(delta: float) -> void:
 			var walls: Array = (_chunks[cc] as Dictionary)["walls"]
 			for w: Dictionary in walls:
 				var center: Vector2 = w["center"]
-				if not bounds.has_point(center):
+				var prev_s: float = w["scale"]
+				# Revisit lowered walls even if a zoom-out shrank the active bounds.
+				if not bounds.has_point(center) and prev_s >= 0.9995:
 					continue
 				var h: float = w["height"]
 				if h <= 0.0:
 					continue
-				var target_h := Cavern25Math.cutaway_height(center, h, ship)
+				var target_h := Cavern25Math.cutaway_height_for_camera(center, h, ship, _frame_pitch, cam_origin)
 				var target_s := target_h / h
-				var prev_s: float = w["scale"]
 				if not snap and is_equal_approx(prev_s, 1.0) and is_equal_approx(target_s, 1.0):
 					continue
 				var next_s := target_s if snap else lerpf(prev_s, target_s, lerp_w)
