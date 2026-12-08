@@ -112,7 +112,7 @@ godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,w
 
 Deployed baseline (`d5d7b2a`, PR #4 2.5D world presentation on the canonical `HTML5` export profile; CI runs `48080811898` / `48081189306`, `main` deploy run `48081438190`): **25 / 25 checks passing (3,560 assertions, ~38 s locally / 81 s CI including HTML5 release export, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
 
-Working-tree verification (smooth 2.5D zoom + north-up Chase on `d5d7b2a`, `zoom25` added): **26 / 26 checks passing (3,682 assertions, ~39.7 s locally, zero errors/warnings/leaks)**; canonical `HTML5` preview pack `index.pck` `388,040 B` (`index.wasm` `39,514,754 B`) booted 120 headless frames cleanly and served HTTP 200 on port 8060.
+Current baseline (`84065ed`, PR #5 smooth 2.5D zoom + north-up Chase on the canonical `HTML5` export profile; CI run [`48187950953`](https://github.com/mccarthyah/Deepreach/actions/runs/48187950953)): **26 / 26 checks passing (3,682 assertions, ~39.7 s locally / 78 s CI including HTML5 release export, zero errors/warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`; canonical `HTML5` preview pack `index.pck` `388,040 B` (`index.wasm` `39,514,754 B`) booted 120 headless frames cleanly and served HTTP 200 on port 8060.
 
 ## Play online (GitHub Pages)
 
