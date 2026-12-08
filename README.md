@@ -20,6 +20,7 @@ A clean-room, modern top-down sci-fi rescue game built in **Godot 4.7.2** with t
 - **Hangar** — three ships (Kestrel, Morrow, Flint), six equipment modules (Aegis Baffle, Resonance Cutter, Overdrive Coils, Cargo Compressor, Dock Nanoforge), and four 3-level permanent upgrade tracks (Thrusters, Cutter, Scrubber, Plating) with live effective-stat previews.
 - **Endless Descent** — **separate progression**: base ship stats only, escalating depths, seeded **3-card boon drafts**, and a risk/reward choice after each sector: **Descend** deeper (+20% hull service) or **Extract** to bank 100% of accrued salvage (hull loss banks only 25%).
 - **Sanctuary Lagoon** — every animal you transfer at Relay Dock (even on a failed run) joins an animated bioluminescent lagoon with a deterministic name, tint, origin biome and lifetime rescue counts.
+- **2.5D depth presentation (default)** — true 3D cavern played on the exact same 2D simulation plane: extruded chamfered bedrock / stepped shale / crystalline sinter with cutaway curbs in front of your skiff, beveled floor plates over an abyss bed, distinct 3D Kestrel / Morrow / Flint hulls with banking, hover bob, berth glow and thrusters, articulated wildlife, real skiff lamp + forward spotlight + dock light (no shadow maps), lifted corner-bilinear gas haze, 3D cutter/sonar/delivery VFX, and biome dressing (frost glaze, cinder fissures & surges, spore pods). Press **`V`** in a cave (or **Pause → View / FX**, or **Settings → View Mode / 3D Detail**) to switch live between **2.5D Depth** and **Classic 2D** (`Auto` detail picks Lite on mobile web, Full on desktop) without touching simulation, fog or minimap state.
 - **Sonar pulse** — bearings to nearby wildlife and Relay Dock without revealing unexplored map cells.
 - **Safe persistent saves** — schema-1 JSON with atomic temp/backup rename, corruption quarantine, value clamping and idempotent reward settlement (`user://deepreach_profile_v1.json`; IndexedDB-backed on Web).
 
@@ -65,10 +66,11 @@ All controls route through Godot's `InputMap` (`InputSetup`) into a device-indep
 | Restart mission | `R` | `X` / Square |
 | Results / Pause: Hub (or new sector in quick mode) | `N` | `Y` / Triangle |
 | Mute / unmute audio | `M` | `Back` / Select |
+| Toggle **2.5D Depth ↔ Classic 2D** live | `V` | Pause menu → **View** / **FX** |
 
 ### Touch (landscape phones & tablets)
 
-Hold your device in **landscape** (a rotate prompt appears in portrait on mobile browsers). In **Settings → Touch Controls**, `Auto` (default) shows touch controls immediately on mobile browsers/devices or on the first screen touch on hybrid laptops; `On` forces them visible (also lets a mouse drive the virtual stick for testing); `Off` hides them. **Touch UI Scale** adjusts control size (`1.0×`, `1.25×` default, `1.5×`). Keyboard, mouse and gamepad continue to work alongside touch.
+Hold your device in **landscape** (a rotate prompt appears in portrait on mobile browsers). In **Settings → Touch Controls**, `Auto` (default) shows touch controls immediately on mobile browsers/devices or on the first screen touch on hybrid laptops; `On` forces them visible (also lets a mouse drive the virtual stick for testing); `Off` hides them. **Touch UI Scale** adjusts control size (`1.0×`, `1.25×` default, `1.5×`). **View Mode** (`2.5D Depth` default / `Classic 2D`) and **3D Detail** (`Auto` / `Full` / `Lite`) apply live to a running expedition too. Keyboard, mouse and gamepad continue to work alongside touch.
 
 | Action | Touch |
 | --- | --- |
@@ -79,7 +81,7 @@ Hold your device in **landscape** (a rotate prompt appears in portrait on mobile
 | Board wildlife / unload at dock | Tap contextual **BOARD / UNLOAD** button (lights up and shows berth cost when in range; shows `FULL` / `2 BERTHS` if hold space is insufficient) |
 | Sonar pulse | Tap **SONAR** (radial ring shows cooldown and remaining seconds) |
 | Cycle ship at Relay Dock | Tap **SHIP** (Campaign/Quick only; active at the dock with an empty hold) |
-| Pause / resume / restart / abandon / mute | Tap **❚❚ PAUSE** (below the top mission bar), then tap **Resume**, **Restart**, **Abandon**, or **Sound** |
+| Pause / resume / restart / abandon / view / FX / mute | Tap **❚❚ PAUSE** (below the top mission bar), then tap **Resume**, **Restart**, **2.5D Depth / Classic 2D** (`View`), **3D FX** (`Auto/Full/Lite`), **Abandon**, or **Sound** |
 | Endless boon draft | Tap a boon card once to select, tap it again (or **Descend**) to descend; tap **Extract & Bank** to bank 100% salvage |
 | Results | Tap **Next Mission** / **Retry** / **Command Hub** on the results card |
 
@@ -95,15 +97,15 @@ Hold your device in **landscape** (a rotate prompt appears in portrait on mobile
 
 ## Run acceptance tests
 
-The headless suite covers all Phase 1–4 + mobile checks in `ACCEPTANCE_TESTS.md`: 100-seed repeatability/reachability, 30 vs 120 FPS fixed-tick parity, gas conservation, collision, fog/minimap/sonar intel rules, biome hazards, wildlife archetypes, effective stats, save clamping/quarantine/idempotency, Command Hub flow, real multi-touch event dispatch + overlays + menu taps + a touch-only full expedition, and full-flight autopilots on both free seeds and hazard campaign stages:
+The headless suite covers all Phase 1–4 + mobile + 2.5D checks in `ACCEPTANCE_TESTS.md`: 100-seed repeatability/reachability, 30 vs 120 FPS fixed-tick parity, gas conservation, collision, fog/minimap/sonar intel rules, biome hazards, wildlife archetypes, effective stats, save clamping/quarantine/idempotency, Command Hub flow, real multi-touch event dispatch + overlays + menu taps + a touch-only full expedition, full-flight autopilots on both free seeds and hazard campaign stages, and `view25` (54 procedural meshes winding/normal/AABB-checked against Godot conventions, fog/memory & sight-edge AO isolation, indexed gas bounds, live `V`/Pause/Settings switching and sim non-mutation):
 
 ```bash
 godot --headless --path . --script res://tests/run_tests.gd
 # Run selected checks:
-godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,wildlife,hazards,endless,save,hub,touch
+godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,wildlife,hazards,endless,save,hub,touch,view25
 ```
 
-Current baseline (`659cc0e`, canonical `HTML5` export profile): **24 / 24 checks passing (3,463 assertions, ~37 s locally / 74 s CI, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
+Current baseline (2.5D world presentation on canonical `HTML5` export profile; prior `8453f27` = 24 / 24, 3,463): **25 / 25 checks passing (3,560 assertions, ~39 s locally, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
 
 ## Play online (GitHub Pages)
 
@@ -112,7 +114,7 @@ Live deployment: **https://mccarthyah.github.io/Deepreach/**
 `.github/workflows/deploy-pages.yml` builds and publishes the game with GitHub Actions (`build_type=workflow`, no `gh-pages` branch or committed binaries needed):
 
 1. Downloads the official pinned **Godot `4.7.2-stable`** Linux editor and export templates from `godotengine/godot` releases (cached by build hash) and fails fast if the engine hash differs from `4.7.2.stable.official.ed1daf0bf`.
-2. Imports resources and runs the full **24-check headless acceptance suite** — a failing test blocks deployment.
+2. Imports resources and runs the full **25-check headless acceptance suite** — a failing test blocks deployment.
 3. Exports the project's canonical **`HTML5`** preset (`--export-release "HTML5"`: Godot 4 `platform="Web"`, `variant/thread_support=false`, which works on GitHub Pages without custom COOP/COEP headers) plus `.nojekyll`, and deploys via `actions/upload-pages-artifact` + `actions/deploy-pages`.
 
 Pushes to `main` deploy automatically once merged; pushes to `arena/6952a071-deepreach` run the full build + test + Web export validation gate. Maintainers can also run **Actions → Test & Deploy to GitHub Pages → Run workflow** on `main`. If Pages is ever reset in repository settings, set **Settings → Pages → Build and deployment → Source: GitHub Actions**.
@@ -146,7 +148,7 @@ Then open `http://localhost:8060` (or the Arena live-preview URL for port `8060`
 - `sim/` — rendering-independent generation, terrain, gas, fog, wildlife, hazards, effective `ShipStats`, `RunConfig` and fixed-tick `ExpeditionSim`
 - `meta/` — campaign missions, endless scaling, upgrade/boon catalogs, resident name forge and atomic `ProfileSave`
 - `data/` — immutable `MaterialDef`, `ShipLoadout`, `BiomeDef`, `EquipmentDef` and `WildlifeDef` resources
-- `presentation/` — world renderer (`CavernView`), instrument HUD (`HUD`), touch adapter (`TouchControls`), Command Hub (`MenuScreen`), lagoon (`SanctuaryView`), procedural audio (`SynthAudio`) and `expedition_scene.tscn`
+- `presentation/` — 2.5D world stack (`Cavern25View`, `Cavern25Planner`, `MeshForge`, `Cavern25Math`) alongside Classic 2D renderer (`CavernView`), instrument HUD (`HUD`), touch adapter (`TouchControls`), Command Hub (`MenuScreen`), lagoon (`SanctuaryView`), procedural audio (`SynthAudio`) and `expedition_scene.tscn`
 - `main.gd`, `main.tscn`, `expedition.gd` — game shell, save ownership and expedition controller
 - `tests/` — headless acceptance runner and fixtures
 - `tools/` — InputMap persistence, web export script/shell and preview server

@@ -10,6 +10,7 @@ signal retry_mission_requested()
 signal next_mission_requested(stage: int)
 signal new_endless_requested()
 signal mute_toggled(is_muted: bool)
+signal view_settings_changed(view_mode: String, detail_3d: String)
 
 @export var standalone_seed: int = GameRules.DEFAULT_SEED
 
@@ -21,6 +22,8 @@ var screen_shake: bool = true
 var muted: bool = false
 var touch_mode: String = "auto"
 var touch_scale: float = 1.25
+var view_mode: String = "2.5d"
+var detail_3d: String = "auto"
 
 var _overlay_lock: float = 0.0
 var _finish_notified: bool = false
@@ -30,6 +33,7 @@ var _visual_rng := RandomNumberGenerator.new()
 @onready var ship_body: CharacterBody2D = $Ship
 @onready var camera: Camera2D = $Camera
 @onready var world_view: CavernView = $WorldView
+@onready var world_25: Cavern25View = $World25
 @onready var hud: HUD = $Interface/HUD
 @onready var touch_controls: TouchControls = $Interface/TouchControls
 @onready var audio: SynthAudio = $Audio
@@ -38,6 +42,7 @@ func _ready() -> void:
 	_visual_rng.randomize()
 	InputSetup.ensure_actions()
 	touch_controls.overlay_action.connect(_on_touch_overlay_action)
+	_apply_active_view()
 	if not GameRules.engine_matches_pin():
 		push_warning("Deepreach baseline is pinned to %s; running on %s" % [GameRules.ENGINE_PIN, GameRules.engine_string()])
 	if sim == null and not defer_standalone:
@@ -62,6 +67,10 @@ func launch(cfg: RunConfig, from_hub: bool = true) -> void:
 	touch_controls.mode = touch_mode
 	touch_controls.ui_scale = touch_scale
 	touch_controls.muted = muted
+	hud.view_25d = is_25d()
+	hud.detail_label = detail_display_label()
+	touch_controls.view_25d = is_25d()
+	touch_controls.detail_label = detail_display_label()
 	audio.set_master_volume(master_volume)
 	audio.set_muted(muted)
 	_sync_after_layout_change(true)
@@ -92,10 +101,76 @@ func apply_touch_settings(mode_setting: String, scale_value: float) -> void:
 		touch_controls.ui_scale = touch_scale
 		touch_controls.cancel_all()
 
+func is_25d() -> bool:
+	return view_mode == "2.5d"
+
+func resolved_detail() -> String:
+	return world_25.resolved_detail if world_25 != null else Cavern25Planner.resolve_detail(detail_3d)
+
+func detail_display_label() -> String:
+	if detail_3d == "auto":
+		return "Auto·%s" % ("Full" if resolved_detail() == "full" else "Lite")
+	return detail_3d.capitalize()
+
+func apply_view_settings(mode_setting: String, detail_setting: String, notify_hub: bool = false) -> void:
+	var next_view := Cavern25Planner.sanitize_view_mode(mode_setting)
+	var next_detail := Cavern25Planner.sanitize_detail_mode(detail_setting)
+	var changed := next_view != view_mode or next_detail != detail_3d
+	view_mode = next_view
+	detail_3d = next_detail
+	if is_node_ready():
+		_apply_active_view()
+	if changed and notify_hub:
+		view_settings_changed.emit(view_mode, detail_3d)
+
+func toggle_view_mode() -> void:
+	var next := "classic" if is_25d() else "2.5d"
+	apply_view_settings(next, detail_3d, true)
+	hud.push_toast("Renderer: Classic 2D (V)" if next == "classic" else "Renderer: 2.5D Depth · %s FX (V)" % detail_display_label(), HUD.MINT, 2.0)
+	audio.play(&"ui", -5.0)
+
+func cycle_detail_3d(step: int = 1) -> void:
+	apply_view_settings(view_mode, Cavern25Planner.cycle_detail_mode(detail_3d, step), true)
+	hud.push_toast("3D detail: %s" % detail_display_label(), HUD.TEXT_DIM, 1.8)
+	audio.play(&"ui", -5.0)
+
+func _apply_active_view() -> void:
+	var use_25 := is_25d()
+	if world_25 != null:
+		world_25.set_detail_mode(detail_3d)
+	world_view.visible = not use_25
+	world_view.set_process(not use_25)
+	world_25.visible = use_25
+	world_25.set_process(use_25)
+	if sim != null:
+		if use_25:
+			if world_25.sim != sim:
+				world_25.bind_simulation(sim)
+			world_25.reset_camera()
+			if world_25.camera_3d != null:
+				world_25.camera_3d.make_current()
+		else:
+			world_view.bind_simulation(sim)
+			world_25.set_shake(Vector2.ZERO)
+	camera.enabled = not use_25
+	if not use_25:
+		camera.make_current()
+	hud.view_25d = use_25
+	hud.detail_label = detail_display_label()
+	touch_controls.view_25d = use_25
+	touch_controls.detail_label = detail_display_label()
+	hud.queue_redraw()
+	touch_controls.queue_redraw()
+
 func _sync_after_layout_change(reset_transients: bool) -> void:
 	if reset_transients:
 		world_view.clear_transients()
+		world_25.clear_transients()
 	world_view.bind_simulation(sim)
+	if is_25d():
+		world_25.bind_simulation(sim)
+	else:
+		world_25.sim = null
 	hud.bind_simulation(sim, reset_transients)
 	touch_controls.bind_simulation(sim)
 	ship_body.position = sim.ship_position
@@ -103,7 +178,16 @@ func _sync_after_layout_change(reset_transients: bool) -> void:
 	camera.position = sim.ship_position
 	camera.offset = Vector2.ZERO
 	camera.reset_smoothing()
+	_apply_active_view()
 	audio.set_cutter_active(false)
+
+func _vfx_ring(pos: Vector2, col: Color, radius: float) -> void:
+	world_view.ring_at(pos, col, radius)
+	world_25.ring_at(pos, col, radius)
+
+func _vfx_burst(pos: Vector2, col: Color, count: int, speed: float) -> void:
+	world_view.burst_at(pos, col, count, speed)
+	world_25.burst_at(pos, col, count, speed)
 
 func _physics_process(delta: float) -> void:
 	if sim == null:
@@ -157,18 +241,30 @@ func _process(delta: float) -> void:
 	touch_controls.overlay_locked = _overlay_lock > 0.0
 	touch_controls.draft_cursor = hud.draft_cursor
 	touch_controls.muted = muted
-	var lookahead := sim.heading * 26.0 + sim.ship_velocity * 0.16
-	camera.position = sim.ship_position + lookahead
 	_shake_strength = move_toward(_shake_strength, 0.0, delta * 16.0)
+	var shake := Vector2.ZERO
 	if screen_shake and _shake_strength > 0.05:
-		camera.offset = Vector2(
+		shake = Vector2(
 			_visual_rng.randf_range(-1.0, 1.0), _visual_rng.randf_range(-1.0, 1.0)
 		) * _shake_strength
-	else:
+	if is_25d():
+		world_25.set_shake(shake)
 		camera.offset = Vector2.ZERO
+	else:
+		var lookahead := sim.heading * 26.0 + sim.ship_velocity * 0.16
+		camera.position = sim.ship_position + lookahead
+		camera.offset = shake
 
 func _unhandled_input(event: InputEvent) -> void:
-	if sim == null or _overlay_lock > 0.0:
+	if sim == null:
+		return
+	if event is InputEventKey:
+		var vk := event as InputEventKey
+		if vk.pressed and not vk.echo and vk.physical_keycode == KEY_V and sim.run_state == ExpeditionSim.RunState.ACTIVE:
+			toggle_view_mode()
+			get_viewport().set_input_as_handled()
+			return
+	if _overlay_lock > 0.0:
 		return
 	if sim.run_state == ExpeditionSim.RunState.SECTOR_CLEARED and event is InputEventKey:
 		var key_event := event as InputEventKey
@@ -259,6 +355,10 @@ func _on_touch_overlay_action(action: StringName, index: int) -> void:
 			_primary_settlement_action()
 		&"toggle_mute":
 			apply_audio_settings(master_volume, not muted, true)
+		&"toggle_view":
+			toggle_view_mode()
+		&"cycle_detail":
+			cycle_detail_3d(1)
 		&"boon_card":
 			if hud.draft_cursor == index:
 				_confirm_descend(index)
@@ -319,8 +419,8 @@ func _on_sim_event(event: Dictionary) -> void:
 			audio.play(&"pickup")
 			var full := bool(event.get("now_full", false))
 			hud.push_toast(message, HUD.AMBER if full else HUD.PINK, 3.2 if full else 2.5)
-			world_view.ring_at(sim.ship_position, HUD.PINK, 38.0)
-			world_view.burst_at(sim.ship_position, HUD.PINK, 10, 60.0)
+			_vfx_ring(sim.ship_position, HUD.PINK, 38.0)
+			_vfx_burst(sim.ship_position, HUD.PINK, 10, 60.0)
 		&"hold_full", &"loadout_denied":
 			audio.play(&"hold_full")
 			hud.push_toast(message, HUD.AMBER)
@@ -328,12 +428,13 @@ func _on_sim_event(event: Dictionary) -> void:
 			audio.play(&"deliver")
 			hud.push_toast(message, HUD.MINT, 3.4)
 			var dock_pos := sim.grid.center(sim.layout.dock)
-			world_view.ring_at(dock_pos, HUD.MINT, 70.0)
-			world_view.burst_at(dock_pos, HUD.MINT, 18, 85.0)
+			_vfx_ring(dock_pos, HUD.MINT, 70.0)
+			_vfx_burst(dock_pos, HUD.MINT, 18, 85.0)
 		&"wall_cut":
 			audio.play(&"wall_cut", -4.0)
 			var cell: Vector2i = event["cell"]
-			world_view.burst_at(sim.grid.center(cell), HUD.AMBER, 14, 110.0)
+			world_25.refresh_cell(cell)
+			_vfx_burst(sim.grid.center(cell), HUD.AMBER, 14, 110.0)
 			_add_shake(1.2)
 		&"loadout_changed":
 			audio.play(&"loadout")
@@ -349,13 +450,13 @@ func _on_sim_event(event: Dictionary) -> void:
 		&"pod_ruptured":
 			audio.play(&"pod_pop")
 			var pos: Vector2 = event["position"]
-			world_view.burst_at(pos, CavernView.POD_COLOR, 22, 115.0)
-			world_view.ring_at(pos, CavernView.POD_COLOR, 68.0)
+			_vfx_burst(pos, CavernView.POD_COLOR, 22, 115.0)
+			_vfx_ring(pos, CavernView.POD_COLOR, 68.0)
 			_add_shake(5.0)
 			hud.push_toast(message, HUD.CORAL, 3.0)
 		&"pod_disarmed":
 			audio.play(&"pod_safe")
-			world_view.burst_at(event["position"], CavernView.POD_CORE, 12, 55.0)
+			_vfx_burst(event["position"], CavernView.POD_CORE, 12, 55.0)
 			hud.push_toast(message, HUD.MINT, 2.4)
 		&"sector_cleared":
 			audio.play(&"victory", -3.0)
@@ -366,12 +467,12 @@ func _on_sim_event(event: Dictionary) -> void:
 			hud.push_toast(message, HUD.MINT, 3.2)
 		&"victory":
 			audio.play(&"victory")
-			world_view.ring_at(sim.ship_position, HUD.MINT, 120.0)
-			world_view.burst_at(sim.ship_position, HUD.MINT, 32, 140.0)
+			_vfx_ring(sim.ship_position, HUD.MINT, 120.0)
+			_vfx_burst(sim.ship_position, HUD.MINT, 32, 140.0)
 			_notify_finished.call_deferred()
 		&"defeat":
 			audio.play(&"defeat")
-			world_view.burst_at(sim.ship_position, HUD.CORAL, 36, 150.0)
+			_vfx_burst(sim.ship_position, HUD.CORAL, 36, 150.0)
 			_add_shake(8.0)
 			_notify_finished.call_deferred()
 		&"dock_ready", &"no_target":

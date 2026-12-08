@@ -111,6 +111,7 @@ func _sync_settings() -> void:
 		expedition.apply_audio_settings(vol, muted)
 		expedition.screen_shake = bool(settings["screen_shake"])
 		expedition.apply_touch_settings(String(settings["touch_mode"]), float(settings["touch_scale"]))
+		expedition.apply_view_settings(String(settings.get("view_mode", "2.5d")), String(settings.get("detail_3d", "auto")))
 
 func allowed_ship_ids() -> Array[StringName]:
 	var ids: Array[StringName] = []
@@ -159,10 +160,18 @@ func _open_expedition(cfg: RunConfig) -> void:
 	expedition.next_mission_requested.connect(_on_next_mission)
 	expedition.new_endless_requested.connect(_on_new_endless)
 	expedition.mute_toggled.connect(func(is_muted: bool) -> void: profile.update_setting("muted", is_muted))
+	expedition.view_settings_changed.connect(_on_expedition_view_settings_changed)
 	expedition.screen_shake = bool(profile.settings()["screen_shake"])
+	expedition.view_mode = Cavern25Planner.sanitize_view_mode(String(profile.settings().get("view_mode", "2.5d")))
+	expedition.detail_3d = Cavern25Planner.sanitize_detail_mode(String(profile.settings().get("detail_3d", "auto")))
 	expedition.launch(cfg, true)
 	_sync_settings()
 	_launching = false
+
+func _on_expedition_view_settings_changed(mode_setting: String, detail_setting: String) -> void:
+	(profile.data["settings"] as Dictionary)["view_mode"] = Cavern25Planner.sanitize_view_mode(mode_setting)
+	(profile.data["settings"] as Dictionary)["detail_3d"] = Cavern25Planner.sanitize_detail_mode(detail_setting)
+	profile.save_to_disk()
 
 func _on_expedition_finished() -> void:
 	if expedition == null or expedition.sim == null:

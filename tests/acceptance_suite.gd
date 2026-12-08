@@ -40,6 +40,8 @@ static func run_all(r: TestRunner, tree: SceneTree, filter: String = "") -> void
 		await test_hub_flow(r, tree)
 	if wanted.is_empty() or wanted.has("touch"):
 		await test_touch_controls(r, tree)
+	if wanted.is_empty() or wanted.has("view25"):
+		await test_view25_presentation(r, tree)
 
 # --- Fixtures ---------------------------------------------------------------
 
@@ -1878,13 +1880,13 @@ static func test_touch_controls(r: TestRunner, tree: SceneTree) -> void:
 	await tree.create_timer(0.16).timeout
 	await tree.process_frame
 	await tree.process_frame
-	var touch_row_spot := game.menu.hotspot_at(Vector2(500, 298))
+	var touch_row_spot := game.menu.hotspot_at(MenuScreen.settings_row_rect(5).get_center())
 	r.expect(not touch_row_spot.is_empty(), "Settings touch-control row has hotspot")
 	if not touch_row_spot.is_empty():
 		_tap_touch(tree, 6, (touch_row_spot["rect"] as Rect2).get_center())
 		await tree.process_frame
 		r.expect_eq(String(game.profile.settings()["touch_mode"]), "on", "tapping touch-control row cycles Auto -> On")
-		var scale_row_spot := game.menu.hotspot_at(Vector2(500, 348))
+		var scale_row_spot := game.menu.hotspot_at(MenuScreen.settings_row_rect(6).get_center())
 		_tap_touch(tree, 7, (scale_row_spot["rect"] as Rect2).get_center())
 		await tree.process_frame
 		r.expect_near(float(game.profile.settings()["touch_scale"]), 1.0, 0.0001, "tapping touch-scale row wraps 1.5 -> 1.0")
@@ -1998,3 +2000,393 @@ static func _touch_autopilot(node: ExpeditionController, max_ticks: int) -> bool
 	if steering:
 		tc.handle_touch(false, 0, origin, false, true)
 	return sim.run_state == ExpeditionSim.RunState.WON
+
+
+# --- 25. 2.5D world presentation (math, meshes, planner & live switching) ----
+
+static func test_view25_presentation(r: TestRunner, tree: SceneTree) -> void:
+	r.begin("2.5D meshes, fog-isolated planner & live view switching")
+
+	# 1) Pure 2D <-> 3D mapping, camera rig, speed FOV, banking & cutaway math.
+	var p2 := Vector2(384.5, -122.25)
+	r.expect_near(Cavern25Math.to_2d(Cavern25Math.to_3d(p2, 7.5)).distance_to(p2), 0.0, 0.0001, "to_3d/to_2d round trip")
+	r.expect_near(Cavern25Math.to_3d(p2, 7.5).y, 7.5, 0.0001, "elevation maps to +Y")
+	var yaw_ok := true
+	for deg in [0.0, 37.0, 90.0, 145.0, -90.0, -170.0]:
+		var a := deg_to_rad(deg)
+		var d2 := Vector2.from_angle(a)
+		var fwd := Basis(Vector3.UP, Cavern25Math.yaw_for_angle(a)) * Vector3.RIGHT
+		if fwd.distance_to(Cavern25Math.dir_to_3d(d2)) > 0.0005:
+			yaw_ok = false
+	r.expect(yaw_ok, "skiff yaw keeps +X hull nose aligned with 2D heading")
+
+	var ship_p := Vector2(640, 500)
+	var head := Vector2(0.8, -0.6)
+	var vel := Vector2(120, -40)
+	var focus := Cavern25Math.focus_point(ship_p, head, vel)
+	r.expect_near(focus.distance_to(ship_p + head * 26.0 + vel * 0.16 + Vector2(0, -34)), 0.0, 0.001, "focus lookahead + north-up framing bias")
+	var cam_xf := Cavern25Math.camera_transform(focus)
+	var target3 := Cavern25Math.to_3d(focus, Cavern25Math.TARGET_Y)
+	var cam_fwd := -cam_xf.basis.z
+	r.expect(cam_xf.origin.is_finite() and cam_fwd.is_finite(), "camera transform finite")
+	r.expect(cam_xf.origin.y > target3.y + 200.0 and cam_xf.origin.z > target3.z + 150.0, "camera sits above & south of focus")
+	r.expect_near(cam_fwd.dot((target3 - cam_xf.origin).normalized()), 1.0, 0.001, "camera looks at focus target")
+	r.expect_near(Cavern25Math.fov_for_speed(Vector2.ZERO, 265.0), Cavern25Math.BASE_FOV, 0.0001, "rest FOV")
+	r.expect_near(Cavern25Math.fov_for_speed(Vector2(999, 0), 265.0), Cavern25Math.BASE_FOV + 2.5, 0.0001, "full-speed FOV bonus capped at +2.5")
+	var bank_r := Cavern25Math.bank_pitch(Vector2(0, 200), Vector2.RIGHT, 265.0)
+	var bank_l := Cavern25Math.bank_pitch(Vector2(0, -200), Vector2.RIGHT, 265.0)
+	r.expect(bank_r.x * bank_l.x < 0.0 and absf(bank_r.x) <= deg_to_rad(12.0), "bank rolls opposite ways & stays bounded")
+	r.expect(Cavern25Math.height_for_material(CavernGrid.Mat.BEDROCK) > Cavern25Math.height_for_material(CavernGrid.Mat.SINTER), "bedrock taller than sinter")
+	r.expect(Cavern25Math.height_for_material(CavernGrid.Mat.SINTER) > Cavern25Math.height_for_material(CavernGrid.Mat.SHALE), "sinter taller than shale")
+	r.expect_near(Cavern25Math.height_for_material(CavernGrid.Mat.FLOOR), 0.0, 0.0001, "floor has no wall cap")
+	r.expect_near(Cavern25Math.cutaway_factor(ship_p + Vector2(0, 56), ship_p), 1.0, 0.001, "foreground wall directly south fully cut away")
+	r.expect_near(Cavern25Math.cutaway_factor(ship_p + Vector2(0, -40), ship_p), 0.0, 0.001, "wall north of skiff never cut away")
+	r.expect_near(Cavern25Math.cutaway_factor(ship_p + Vector2(160, 56), ship_p), 0.0, 0.001, "lateral wall outside window never cut away")
+	r.expect(Cavern25Math.cutaway_height(ship_p + Vector2(0, 56), 26.0, ship_p) <= 6.01, "foreground wall lowers to low curb")
+	r.expect_near(Cavern25Math.cutaway_height(ship_p + Vector2(0, -40), 26.0, ship_p), 26.0, 0.001, "background wall keeps full height")
+
+	var la := CavernView.light_sample(Vector2(430, 400), Vector2(400, 400), Vector2.RIGHT, Vector2(100, 100))
+	var lb := Cavern25Math.light_sample(Vector2(430, 400), Vector2(400, 400), Vector2.RIGHT, Vector2(100, 100))
+	r.expect_near(la, lb, 0.00001, "Classic 2D and 2.5D share exact light_sample law")
+
+	# 2) MeshForge catalog: finiteness, unit normals, index bounds, Godot winding & UVs.
+	var box := BoxMesh.new()
+	var box_arrays := box.get_mesh_arrays()
+	var bv: PackedVector3Array = box_arrays[Mesh.ARRAY_VERTEX]
+	var bn: PackedVector3Array = box_arrays[Mesh.ARRAY_NORMAL]
+	var bi: PackedInt32Array = box_arrays[Mesh.ARRAY_INDEX]
+	var box_sign := (bv[bi[1]] - bv[bi[0]]).cross(bv[bi[2]] - bv[bi[0]]).normalized().dot(bn[bi[0]])
+	r.expect_near(box_sign, -1.0, 0.001, "Godot BoxMesh reference front-face cross opposes outward normal")
+	var cat := MeshForge.build_catalog()
+	r.expect(cat.size() >= 50, "full procedural catalog built (%d meshes)" % cat.size())
+	var bad_meshes: Array[String] = []
+	var total_tris := 0
+	for key: StringName in cat:
+		var d: Dictionary = cat[key]
+		var v: PackedVector3Array = d["vertices"]
+		var n: PackedVector3Array = d["normals"]
+		var c: PackedColorArray = d["colors"]
+		var uv: PackedVector2Array = d["uvs"]
+		var idx: PackedInt32Array = d["indices"]
+		var ok := not v.is_empty() and v.size() == n.size() and v.size() == c.size() and v.size() == uv.size() and idx.size() % 3 == 0 and not idx.is_empty()
+		total_tris += idx.size() / 3
+		for vi in range(v.size()):
+			if not v[vi].is_finite() or not n[vi].is_finite() or absf(n[vi].length() - 1.0) > 0.003:
+				ok = false
+				break
+		if key in [&"quad_xy", &"quad_xz", &"gas_quad"]:
+			var min_u := 2.0
+			var max_u := -1.0
+			for q in uv:
+				if q.x < -0.001 or q.x > 1.001 or q.y < -0.001 or q.y > 1.001:
+					ok = false
+				min_u = minf(min_u, q.x)
+				max_u = maxf(max_u, q.x)
+			if min_u > 0.001 or max_u < 0.999:
+				ok = false
+		if ok:
+			for t in range(0, idx.size(), 3):
+				var ia := idx[t]
+				var ib2 := idx[t + 1]
+				var ic := idx[t + 2]
+				if ia < 0 or ib2 < 0 or ic < 0 or ia >= v.size() or ib2 >= v.size() or ic >= v.size():
+					ok = false
+					break
+				var geo := (v[ib2] - v[ia]).cross(v[ic] - v[ia])
+				if geo.length_squared() < 1e-10:
+					continue
+				var avg := n[ia] + n[ib2] + n[ic]
+				if avg.length_squared() > 1e-8 and geo.normalized().dot(avg.normalized()) * signf(box_sign) < -0.05:
+					ok = false
+					break
+		var am := MeshForge.to_mesh(d)
+		if am.get_surface_count() != 1 or am.get_aabb().size.length() <= 0.0:
+			ok = false
+		am = null
+		if not ok:
+			bad_meshes.append(String(key))
+	r.expect(bad_meshes.is_empty(), "all %d meshes valid (bad: %s)" % [cat.size(), ", ".join(bad_meshes)])
+	for sid in ["kestrel", "morrow", "flint"]:
+		r.expect(cat.has(StringName("hull_" + sid)) and cat.has(StringName("canopy_" + sid)), "distinct hull & canopy for %s" % sid)
+	for arch in [0, 1, 2]:
+		r.expect(cat.has(StringName("animal_body_%d" % arch)) and cat.has(StringName("animal_fin_l_%d" % arch)) and cat.has(StringName("animal_tail_%d" % arch)), "articulated wildlife parts for archetype %d" % arch)
+
+	# 3) Planner fog/memory isolation, damage cracks, hazards, Full/Lite props & gas.
+	r.expect_eq(Cavern25Planner.chunk_grid(GameRules.GRID_SIZE), Vector2i(4, 3), "64x48 grid -> 4x3 chunks of 16")
+	r.expect_eq(Cavern25Planner.all_chunks(GameRules.GRID_SIZE).size(), 12, "12 chunk coordinates")
+	var origin_dirty := Cavern25Planner.chunks_for_origins(Vector2i(-9999, -9999), Vector2i(5, 7), GameRules.SIGHT_RADIUS, GameRules.GRID_SIZE)
+	r.expect(origin_dirty.has(Cavern25Planner.chunk_for_cell(Vector2i(5, 7))) and origin_dirty.size() <= 12, "sight-circle dirty set contains origin chunk")
+
+	var walls_fx := {
+		Vector2i(6, 6): CavernGrid.Mat.SHALE,
+		Vector2i(6, 7): CavernGrid.Mat.SINTER,
+		Vector2i(6, 8): CavernGrid.Mat.BEDROCK,
+	}
+	var layout25 := make_layout(Vector2i(18, 18), Vector2i(4, 7), [Vector2i(9, 7)], true, walls_fx)
+	layout25.frost_slicks = [Vector2i(5, 6)] as Array[Vector2i]
+	layout25.cinder_fissures = [Vector2i(5, 8)] as Array[Vector2i]
+	var psim := make_sim(layout25)
+	psim.ship_position = psim.grid.center(Vector2i(4, 7))
+	psim.visibility.update(psim.grid, Vector2i(4, 7), GameRules.SIGHT_RADIUS, true)
+	var hidden_cell := Vector2i(15, 15)
+	r.expect_eq(StringName(Cavern25Planner.cell_state(psim, hidden_cell)["mode"]), &"void", "unexplored cell stays void")
+	r.expect_eq(StringName(Cavern25Planner.cell_state(psim, Vector2i(6, 7))["mode"]), &"seen", "visible sinter seen")
+	psim.grid.apply_cutter(Vector2i(6, 6), psim.stats.cutter_power, 0.08)
+	var damaged_ratio := psim.grid.durability_ratio(Vector2i(6, 6))
+	r.expect(damaged_ratio < 1.0 and damaged_ratio > 0.0, "fixture shale partially cut")
+	var full_plan := Cavern25Planner.plan_chunk(psim, Vector2i.ZERO, "full", 16)
+	var lite_plan := Cavern25Planner.plan_chunk(psim, Vector2i.ZERO, "lite", 16)
+	r.expect(not (full_plan[&"crack"] as Array).is_empty(), "seen damaged shale emits 3D crack instance")
+	r.expect(not (full_plan[&"frost"] as Array).is_empty() and not (full_plan[&"cinder"] as Array).is_empty(), "seen frost & cinder emit glaze/crack overlays")
+	var full_props: int = (full_plan[&"prop_ice"] as Array).size() + (full_plan[&"prop_crystal"] as Array).size() + (full_plan[&"prop_fungal"] as Array).size()
+	var lite_props: int = (lite_plan[&"prop_ice"] as Array).size() + (lite_plan[&"prop_crystal"] as Array).size() + (lite_plan[&"prop_fungal"] as Array).size()
+	r.expect(full_props > 0 and lite_props == 0, "Full adds biome wall props (%d); Lite omits them (%d)" % [full_props, lite_props])
+	r.expect_eq((full_plan[&"wall_shale"] as Array).size(), (lite_plan[&"wall_shale"] as Array).size(), "Full & Lite keep identical wall coverage")
+
+	# Move away so cells become memory, then mutate live out-of-sight terrain/hazards.
+	psim.ship_position = psim.grid.center(Vector2i(4, 15))
+	psim.visibility.update(psim.grid, Vector2i(4, 15), GameRules.SIGHT_RADIUS, true)
+	var mem_idx := psim.grid.index(Vector2i(6, 7))
+	if psim.visibility.seen[mem_idx] == 0 and psim.visibility.explored[mem_idx] == 1:
+		var memorized := psim.visibility.mapped_material[mem_idx]
+		var mem_chunk_before := _view25_plan_digest(Cavern25Planner.plan_chunk(psim, Vector2i.ZERO, "lite", 16))
+		psim.grid.set_material(Vector2i(6, 7), CavernGrid.Mat.FLOOR)
+		# Also flip a verified unseen wall adjacent to a seen floor (sight-edge AO leak probe).
+		var flipped_unseen := false
+		for uy in range(2, 16):
+			if flipped_unseen:
+				break
+			for ux in range(2, 16):
+				if flipped_unseen:
+					break
+				var uc := Vector2i(ux, uy)
+				var ui := psim.grid.index(uc)
+				if psim.visibility.seen[ui] != 0 or not psim.grid.is_solid_cell(uc):
+					continue
+				for off: Vector2i in [Vector2i.RIGHT, Vector2i.DOWN, Vector2i.LEFT, Vector2i.UP]:
+					var nc: Vector2i = uc + off
+					var ni := psim.grid.index(nc)
+					if psim.visibility.seen[ni] == 1 and psim.grid.material[ni] == CavernGrid.Mat.FLOOR:
+						psim.grid.set_material(uc, CavernGrid.Mat.FLOOR)
+						flipped_unseen = true
+						break
+		psim.gas.concentration[mem_idx] = 0.9
+		var mem_state := Cavern25Planner.cell_state(psim, Vector2i(6, 7))
+		r.expect_eq(StringName(mem_state["mode"]), &"memory", "explored unseen cell uses memory")
+		r.expect_eq(int(mem_state["mat"]), int(memorized), "memory keeps mapped_material despite out-of-sight breach")
+		r.expect_near(float(mem_state["gas"]), 0.0, 0.00001, "memory never leaks live gas")
+		r.expect_eq(_view25_plan_digest(Cavern25Planner.plan_chunk(psim, Vector2i.ZERO, "lite", 16)), mem_chunk_before, "out-of-sight edits do not alter seen-boundary AO or memory chunk plan")
+		var mem_frost := Cavern25Planner.cell_state(psim, Vector2i(5, 6))
+		if mem_frost["mode"] == &"memory":
+			r.expect(not bool(mem_frost["frost"]), "memory floor never leaks frost overlay")
+	else:
+		r.expect(false, "fixture cell (6,7) should be explored memory from (4,15)")
+
+	var gas_sim := make_sim(make_layout(Vector2i(10, 10), Vector2i(4, 4), [Vector2i(6, 6)], true))
+	gas_sim.ship_position = gas_sim.grid.center(Vector2i(4, 4))
+	gas_sim.visibility.update(gas_sim.grid, Vector2i(4, 4), GameRules.SIGHT_RADIUS, true)
+	var far_i := gas_sim.grid.index(Vector2i(8, 8))
+	gas_sim.gas.concentration[far_i] = 0.8
+	var hidden_gas := Cavern25Planner.build_gas_surface(gas_sim, 0.5)
+	r.expect_eq((hidden_gas["vertices"] as PackedVector3Array).size(), 0, "gas in unseen cells emits zero 3D geometry")
+	var gassy_cells := 0
+	for cell in [Vector2i(4, 4), Vector2i(5, 4), Vector2i(4, 5)]:
+		gas_sim.gas.concentration[gas_sim.grid.index(cell)] = 0.6
+		if gas_sim.visibility.seen[gas_sim.grid.index(cell)] == 1:
+			gassy_cells += 1
+	var gas_data := Cavern25Planner.build_gas_surface(gas_sim, 0.5)
+	var gv: PackedVector3Array = gas_data["vertices"]
+	var gc_arr: PackedColorArray = gas_data["colors"]
+	var gi: PackedInt32Array = gas_data["indices"]
+	r.expect_eq(gv.size(), gassy_cells * 9, "indexed gas sheet uses 9 shared verts per gassy seen cell")
+	r.expect_eq(gi.size(), gassy_cells * 24, "indexed gas sheet uses 8 tris per gassy seen cell")
+	var gas_ok := gassy_cells > 0
+	for vi in range(gv.size()):
+		if not gv[vi].is_finite() or gv[vi].y < 2.19 or gc_arr[vi].a < -0.0001 or gc_arr[vi].a > 0.7201:
+			gas_ok = false
+	for t in range(0, gi.size(), 3):
+		var cross := (gv[gi[t + 1]] - gv[gi[t]]).cross(gv[gi[t + 2]] - gv[gi[t]])
+		if cross.y >= -1e-6:
+			gas_ok = false
+	r.expect(gas_ok, "gas sheet finite, lifted, alpha-bounded & +Y clockwise wound")
+
+	# 4) Settings & overlay region contracts.
+	r.expect_eq(Cavern25Planner.sanitize_view_mode("weird"), "2.5d", "unknown view mode -> 2.5d")
+	r.expect_eq(Cavern25Planner.sanitize_view_mode("CLASSIC"), "classic", "classic case-insensitive")
+	r.expect_eq(Cavern25Planner.sanitize_detail_mode("ultra"), "auto", "unknown detail -> auto")
+	var cyc := Cavern25Planner.cycle_detail_mode(Cavern25Planner.cycle_detail_mode(Cavern25Planner.cycle_detail_mode("auto")))
+	r.expect_eq(cyc, "auto", "detail cycle Auto -> Full -> Lite -> Auto")
+	r.expect_eq(Cavern25Planner.resolve_detail("full"), "full", "explicit full")
+	r.expect_eq(Cavern25Planner.resolve_detail("lite"), "lite", "explicit lite")
+	r.expect(Cavern25Planner.resolve_detail("auto") in ["full", "lite"], "auto resolves to full or lite")
+	r.expect_eq(Cavern25Planner.particle_cap("full"), 260, "full particle cap 260")
+	r.expect_eq(Cavern25Planner.particle_cap("lite"), 110, "lite particle cap 110")
+
+	var vpath := "user://_test_view25_%d.json" % Time.get_ticks_usec()
+	var vsave := ProfileSave.new(vpath)
+	vsave.delete_files()
+	r.expect_eq(String(ProfileSave.defaults()["settings"]["view_mode"]), "2.5d", "default view_mode 2.5d")
+	r.expect_eq(String(ProfileSave.defaults()["settings"]["detail_3d"]), "auto", "default detail_3d auto")
+	vsave.data = {"settings": {"view_mode": "hologram", "detail_3d": "potato"}}
+	vsave.save_to_disk()
+	vsave.load_from_disk()
+	r.expect_eq(String(vsave.settings()["view_mode"]), "2.5d", "save sanitizes invalid view_mode")
+	r.expect_eq(String(vsave.settings()["detail_3d"]), "auto", "save sanitizes invalid detail_3d")
+	vsave.update_setting("view_mode", "classic")
+	vsave.update_setting("detail_3d", "lite")
+	vsave.load_from_disk()
+	r.expect_eq(String(vsave.settings()["view_mode"]), "classic", "view_mode persists")
+	r.expect_eq(String(vsave.settings()["detail_3d"]), "lite", "detail_3d persists")
+	vsave.delete_files()
+
+	var pr_legacy := HUD.pause_regions(960, 540, false, false)
+	var pr_25 := HUD.pause_regions(960, 540, true, false, true, "Auto·Full")
+	var expected_actions: Array[StringName] = [&"resume", &"retry", &"abandon", &"toggle_mute"]
+	for i in range(4):
+		r.expect_eq(pr_legacy[i]["action"], expected_actions[i], "legacy pause index %d action preserved" % i)
+	r.expect_eq(pr_25[4]["action"], &"toggle_view", "pause [4] toggles view")
+	r.expect_eq(pr_25[5]["action"], &"cycle_detail", "pause [5] cycles detail")
+	var card_rect := Rect2(Vector2((960 - HUD.PAUSE_CARD_SIZE.x) * 0.5, (540 - HUD.PAUSE_CARD_SIZE.y) * 0.5), HUD.PAUSE_CARD_SIZE)
+	var rects_ok := true
+	for i in range(pr_25.size()):
+		var ra: Rect2 = pr_25[i]["rect"]
+		if not card_rect.encloses(ra.grow(-0.01)):
+			rects_ok = false
+		for j in range(i + 1, pr_25.size()):
+			if ra.intersects(pr_25[j]["rect"]):
+				rects_ok = false
+	r.expect(rects_ok, "all 6 pause buttons fit 500x356 card without overlap")
+	var srows_ok := MenuScreen.SETTING_ROW_COUNT == 8 and MenuScreen.SETTING_ROW_RESET == 7
+	var spanel := Rect2(24, 84, 912, 404)
+	for i in range(MenuScreen.SETTING_ROW_COUNT):
+		var sr := MenuScreen.settings_row_rect(i)
+		if not spanel.encloses(sr):
+			srows_ok = false
+		for j in range(i + 1, MenuScreen.SETTING_ROW_COUNT):
+			if sr.intersects(MenuScreen.settings_row_rect(j)):
+				srows_ok = false
+	r.expect(srows_ok, "8 Settings rows fit panel without overlap; Reset index 7")
+
+	# 5) Live expedition scene: default 2.5D, sim non-mutation, V key, Pause View/FX, Lite/Full.
+	var packed25 := ResourceLoader.load("res://presentation/expedition_scene.tscn", "PackedScene") as PackedScene
+	var exp := packed25.instantiate() as ExpeditionController
+	exp.defer_standalone = true
+	tree.root.add_child(exp)
+	var cfg25 := CampaignCatalog.mission_for_stage(5).to_run_config(&"kestrel", &"standard", {})
+	cfg25.mode = &"quick"
+	cfg25.allowed_ships = [&"kestrel", &"morrow", &"flint"]
+	exp.launch(cfg25, false)
+	for _i in range(3):
+		await tree.process_frame
+	var lsim := exp.sim
+	r.expect(exp.is_25d() and exp.world_25.visible and not exp.world_view.visible, "2.5D view active by default")
+	r.expect(exp.world_25.is_processing() and not exp.world_view.is_processing(), "only active renderer processes")
+	r.expect(exp.world_25.camera_3d.current and not exp.camera.enabled, "Camera3D current & Camera2D disabled in 2.5D")
+	var snap := exp.world_25.stats_snapshot()
+	r.expect_eq(int(snap["meshes"]), cat.size(), "runtime view builds every catalog mesh")
+	r.expect(int(snap["chunks"]) > 0 and int(snap["instances"]) > 0, "visible chunks & instances populated")
+	r.expect_eq(int(snap["animal_rigs"]), lsim.wildlife.size(), "one 3D rig per wildlife entity")
+
+	var cmd25 := SimCommand.new()
+	cmd25.move = Vector2(0.4, 0.5)
+	for _t in range(45):
+		lsim.step_tick(cmd25)
+		cmd25.clear_transients()
+	lsim.set_paused(true)
+	var tick_before := lsim.tick_count
+	var digest_before := lsim.grid.terrain_digest()
+	var vis_before := lsim.visibility.seen.duplicate()
+	var gas_before := lsim.gas.concentration.duplicate()
+	for _i in range(4):
+		await tree.process_frame
+	r.expect_eq(lsim.tick_count, tick_before, "paused sim tick count untouched by 2.5D frames")
+	r.expect_eq(lsim.grid.terrain_digest(), digest_before, "rendering never mutates terrain")
+	r.expect_eq(lsim.visibility.seen, vis_before, "rendering never mutates sight field")
+	r.expect_eq(lsim.gas.concentration, gas_before, "rendering never mutates gas field")
+	r.expect_eq(lsim.validate_invariants(), "", "sim invariants hold under 2.5D rendering")
+	lsim.set_paused(false)
+
+	var emissions: Array[Array] = []
+	exp.view_settings_changed.connect(func(vm: String, d3: String) -> void: emissions.append([vm, d3]))
+	var vkey := InputEventKey.new()
+	vkey.physical_keycode = KEY_V
+	vkey.keycode = KEY_V
+	vkey.pressed = true
+	exp._unhandled_input(vkey)
+	await tree.process_frame
+	r.expect(not exp.is_25d() and exp.world_view.visible and not exp.world_25.visible and exp.camera.enabled, "V switches live to Classic 2D")
+	var vrel := InputEventKey.new()
+	vrel.physical_keycode = KEY_V
+	vrel.keycode = KEY_V
+	vrel.pressed = false
+	exp._unhandled_input(vrel)
+
+	exp.apply_view_settings("2.5d", "lite", true)
+	exp.world_25.burst_at(lsim.ship_position, HUD.MINT, 300, 90.0)
+	await tree.process_frame
+	r.expect(exp.is_25d() and exp.resolved_detail() == "lite", "switched back to 2.5D Lite")
+	r.expect(exp.world_25.particles.size() <= 110, "Lite particle pool trimmed/capped at 110")
+	exp.apply_view_settings("2.5d", "full", true)
+	exp.world_25.burst_at(lsim.ship_position, HUD.AMBER, 300, 90.0)
+	r.expect(exp.world_25.particles.size() <= 260 and int(exp.world_25.stats_snapshot()["particle_cap"]) == 260, "Full particle cap 260")
+	r.expect(emissions.size() >= 3, "view_settings_changed emitted for live changes")
+
+	lsim.set_paused(true)
+	exp._overlay_lock = 0.0
+	var pause_actions := exp.touch_controls.current_overlay_regions()
+	r.expect_eq(pause_actions.size(), 6, "touch overlay exposes all 6 pause actions")
+	exp._on_touch_overlay_action(pause_actions[4]["action"], 0)
+	r.expect(not exp.is_25d() and lsim.paused, "pause View button switches to Classic while staying paused")
+	r.expect_eq(exp.detail_3d, "full", "precondition: Full detail before FX tap")
+	exp._on_touch_overlay_action(pause_actions[5]["action"], 0)
+	r.expect_eq(exp.detail_3d, "lite", "pause FX button cycles Full -> Lite")
+	exp._on_touch_overlay_action(pause_actions[5]["action"], 0)
+	r.expect_eq(exp.detail_3d, "auto", "second FX tap cycles Lite -> Auto")
+	exp._on_touch_overlay_action(&"toggle_view", 0)
+	r.expect(exp.is_25d() and lsim.paused, "pause View button returns to 2.5D")
+	exp.queue_free()
+	await tree.process_frame
+
+	# 6) Hub-managed persistence: V/FX changes write back to ProfileSave & next launch honors them.
+	var gpath := "user://_test_view25_hub_%d.json" % Time.get_ticks_usec()
+	var game := DeepreachGame.new()
+	game.save_path_override = gpath
+	game.profile = ProfileSave.new(gpath)
+	game.profile.delete_files()
+	tree.root.add_child(game)
+	game.profile.update_setting("seen_intro", true)
+	game.profile.update_setting("view_mode", "classic")
+	game.profile.update_setting("detail_3d", "lite")
+	game.start_campaign_stage(1)
+	for _i in range(3):
+		await tree.process_frame
+	r.expect(game.expedition != null and not game.expedition.is_25d(), "hub launch honors saved Classic 2D")
+	if game.expedition != null:
+		game.expedition.toggle_view_mode()
+		game.expedition.cycle_detail_3d(1) # lite -> auto
+		game.expedition.cycle_detail_3d(1) # auto -> full
+		await tree.process_frame
+		r.expect_eq(String(game.profile.settings()["view_mode"]), "2.5d", "in-cave V persists view_mode to profile")
+		r.expect_eq(String(game.profile.settings()["detail_3d"]), "full", "in-cave FX persists detail_3d to profile")
+	game.queue_free()
+	await tree.process_frame
+	var check_save := ProfileSave.new(gpath)
+	check_save.load_from_disk()
+	r.expect_eq(String(check_save.settings()["view_mode"]), "2.5d", "persisted view_mode reloads from disk")
+	r.expect_eq(String(check_save.settings()["detail_3d"]), "full", "persisted detail_3d reloads from disk")
+	check_save.delete_files()
+	r.note("%d meshes / %d tris; %d chunks; gas %dx indexed; V & Pause switch verified" % [cat.size(), total_tris, Cavern25Planner.all_chunks(GameRules.GRID_SIZE).size(), gassy_cells])
+
+
+static func _view25_plan_digest(plan: Dictionary) -> String:
+	var parts: Array[String] = []
+	for key in Cavern25Planner.BUCKET_KEYS:
+		var items: Array = plan[key]
+		for item: Dictionary in items:
+			var xf: Transform3D = item["transform"]
+			var col: Color = item["color"]
+			parts.append("%s:%s:%.3f,%.3f,%.3f:%.4f,%.4f,%.4f,%.4f" % [
+				String(key), str(item["cell"]), xf.origin.x, xf.origin.y, xf.origin.z, col.r, col.g, col.b, col.a
+			])
+	var joined := "|".join(parts)
+	return "%d#%s" % [parts.size(), joined.sha256_text().left(16)]

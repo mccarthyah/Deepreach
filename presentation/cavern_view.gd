@@ -101,21 +101,7 @@ func _process(delta: float) -> void:
 
 ## Pure light field used by drawing and headless lighting checks.
 static func light_sample(point: Vector2, ship_pos: Vector2, ship_heading: Vector2, dock_pos: Vector2) -> float:
-	var ambient := 0.30
-	var offset := point - ship_pos
-	var dist := offset.length()
-	var radial := clampf(1.0 - dist / 230.0, 0.0, 1.0)
-	radial = radial * radial * 0.62
-	var cone := 0.0
-	if dist > 1.0 and dist < 340.0:
-		var alignment := offset.normalized().dot(ship_heading)
-		var cone_shape := smoothstep(0.35, 0.96, alignment)
-		cone = cone_shape * pow(clampf(1.0 - dist / 340.0, 0.0, 1.0), 1.4) * 0.55
-	var dock_light := 0.0
-	var dock_dist := point.distance_to(dock_pos)
-	if dock_dist < 150.0:
-		dock_light = pow(1.0 - dock_dist / 150.0, 2.0) * 0.45
-	return clampf(ambient + radial + cone + dock_light, 0.18, 1.25)
+	return Cavern25Math.light_sample(point, ship_pos, ship_heading, dock_pos)
 
 func _visible_cells() -> Array[Vector2i]:
 	var grid := sim.grid

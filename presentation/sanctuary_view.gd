@@ -63,6 +63,15 @@ func _draw() -> void:
 		ridge.append(Vector2(x, h - 14.0 - sin(float(i) * 1.3) * 6.0 - float(i % 3) * 4.0))
 	ridge.append(Vector2(w, h))
 	draw_colored_polygon(ridge, Color("#07141f"))
+	draw_polyline(ridge.slice(1, ridge.size() - 1), Color(0.30, 0.62, 0.66, 0.22), 1.2, true)
+	# Drifting interference caustics give the water column moving depth cues.
+	for c in range(5 if not compact else 3):
+		var cy := h * (0.72 + float(c) * 0.045)
+		var cpts := PackedVector2Array()
+		for k in range(15):
+			var cx := w * float(k) / 14.0
+			cpts.append(Vector2(cx, cy + sin(cx * 0.025 + time * 0.7 + float(c) * 1.7) * 3.2))
+		draw_polyline(cpts, Color(0.45, 0.90, 0.86, 0.05), 1.4, true)
 	if not compact:
 		for k in range(9):
 			var root := Vector2(w * (0.06 + float(k) * 0.11), h - 12.0)
@@ -94,7 +103,17 @@ func _draw() -> void:
 	if selected_index >= 0 and selected_index < entries.size():
 		selected_uid = String((entries[selected_index] as Dictionary).get("uid", ""))
 
-	for i in range(drawn):
+	# Back-to-front depth order: deeper (smaller depth band) swimmers sit higher,
+	# smaller and more hazed; nearer residents overlap them with contact shadows.
+	var order: Array[int] = []
+	for slot in range(drawn):
+		order.append(slot)
+	order.sort_custom(func(a: int, b: int) -> bool:
+		var ea := a if entries.size() <= max_drawn else int(float(a) * float(entries.size()) / float(drawn))
+		var eb := b if entries.size() <= max_drawn else int(float(b) * float(entries.size()) / float(drawn))
+		return float(swimmer_pose(ea, a)["depth"]) < float(swimmer_pose(eb, b)["depth"])
+	)
+	for i in order:
 		var entry_idx := i if entries.size() <= max_drawn else int(float(i) * float(entries.size()) / float(drawn))
 		var entry: Dictionary = entries[entry_idx]
 		var uid := String(entry.get("uid", str(entry_idx)))
@@ -104,10 +123,22 @@ func _draw() -> void:
 		var scale_f: float = pose["scale"]
 		var pos: Vector2 = pose["pos"]
 		var def := GameRules.wildlife_def(int(entry.get("archetype", 0)))
-		var body := NameForge.apply_tint(def.body_color, float(entry.get("tint", 0.0)))
-		var fin := Color(body.lightened(0.2), 0.72)
+		var raw_body := NameForge.apply_tint(def.body_color, float(entry.get("tint", 0.0)))
+		var haze := clampf((0.78 - depth_band) * 0.55, 0.0, 0.32)
+		var body := raw_body.lerp(Color("#0d2b3c"), haze)
+		var fin := Color(body.lightened(0.2), 0.72 - haze * 0.6)
 		var is_selected := uid == selected_uid and not compact
-		_draw_swimmer(pos, dir_sign, scale_f, int(entry.get("archetype", 0)), body, fin, def.eye_color, float(i))
+		var lift := 14.0 + depth_band * 16.0
+		var shadow_pos := pos + Vector2(5.0 * dir_sign, lift)
+		if shadow_pos.y < h - 6.0:
+			draw_set_transform(shadow_pos, 0.0, Vector2(scale_f * 1.15, scale_f * 0.34))
+			draw_circle(Vector2.ZERO, def.body_radius * 1.15, Color(0.0, 0.02, 0.05, 0.22 + depth_band * 0.14))
+			draw_set_transform(Vector2.ZERO, 0.0, Vector2.ONE)
+		_draw_swimmer(pos, dir_sign, scale_f, int(entry.get("archetype", 0)), body, fin, def.eye_color.lerp(Color("#0d2b3c"), haze * 0.5), float(i))
+		# Upper-left key-light rim & soft underbody occlusion for rounded volume.
+		var body_r := (10.5 if int(entry.get("archetype", 0)) == WildlifeDef.Archetype.LANTERN else (8.0 if int(entry.get("archetype", 0)) == WildlifeDef.Archetype.GLOWFIN else 5.0)) * scale_f
+		draw_arc(pos + Vector2(0.0, 0.6 * scale_f), body_r * 0.92, PI * 0.12, PI * 0.88, 12, Color(0.0, 0.05, 0.08, 0.18), 2.0 * scale_f, true)
+		draw_arc(pos - Vector2(0.0, 0.4 * scale_f), body_r * 0.94, PI * 1.12, PI * 1.82, 12, Color(body.lightened(0.45), 0.42), 1.3 * scale_f, true)
 		if is_selected:
 			var ring_col := Color(0.65, 1.0, 0.90, 0.65 + 0.25 * sin(time * 5.0))
 			draw_arc(pos, 22.0, 0.0, TAU, 28, ring_col, 1.5, true)

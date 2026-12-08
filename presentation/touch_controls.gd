@@ -27,6 +27,8 @@ var managed_by_hub: bool = false
 var overlay_locked: bool = false
 var draft_cursor: int = 0
 var muted: bool = false
+var view_25d: bool = true
+var detail_label: String = "Auto"
 var active: bool = false
 
 var _touch_seen: bool = false
@@ -143,7 +145,7 @@ func current_overlay_regions() -> Array[Dictionary]:
 		return []
 	var vp := get_viewport_rect().size
 	if sim.paused:
-		return HUD.pause_regions(vp.x, vp.y, managed_by_hub, muted)
+		return HUD.pause_regions(vp.x, vp.y, managed_by_hub, muted, view_25d, detail_label)
 	if sim.run_state == ExpeditionSim.RunState.SECTOR_CLEARED:
 		return HUD.draft_regions(
 			vp.x, vp.y, sim.boon_choices.size(),
