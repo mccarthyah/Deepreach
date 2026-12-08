@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
-# Builds Deepreach's Web .pck with the pinned Godot editor and pairs it with
-# official Godot 4.7.2 single-threaded web runtime files.
+# Builds Deepreach's .pck from the canonical "HTML5" export preset
+# (export_presets.cfg, Godot 4 platform="Web") with the pinned Godot editor and
+# pairs it with official Godot 4.7.2 single-threaded web runtime files.
 #
 # Required env:
 #   GODOT_BIN               Path to Godot_v4.7.2-stable_linux.x86_64
@@ -17,7 +18,7 @@ OUT_DIR="${OUT_DIR:-$ROOT/build/web}"
 
 mkdir -p "$OUT_DIR"
 "$GODOT_BIN" --headless --path "$ROOT" --import >/dev/null
-"$GODOT_BIN" --headless --path "$ROOT" --export-pack "Web" "$OUT_DIR/index.pck"
+"$GODOT_BIN" --headless --path "$ROOT" --export-pack "HTML5" "$OUT_DIR/index.pck"
 
 for file in index.js index.wasm index.audio.worklet.js index.audio.position.worklet.js; do
 	if [[ ! -f "$GODOT_WEB_RUNTIME_DIR/$file" ]]; then

@@ -75,12 +75,12 @@ jobs:
       - name: Run headless acceptance suite (deploy gate)
         run: /tmp/godot-ci/bin/Godot_v4.7.2-stable_linux.x86_64 --headless --path . --script res://tests/run_tests.gd
 
-      - name: Export single-threaded Web build
+      - name: Export single-threaded HTML5 build
         run: |
           set -euo pipefail
           mkdir -p _site
           /tmp/godot-ci/bin/Godot_v4.7.2-stable_linux.x86_64 \
-            --headless --path . --export-release "Web" "$GITHUB_WORKSPACE/_site/index.html"
+            --headless --path . --export-release "HTML5" "$GITHUB_WORKSPACE/_site/index.html"
           touch _site/.nojekyll
           ls -lh _site
           test -s _site/index.html

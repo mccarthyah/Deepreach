@@ -94,11 +94,30 @@ static func run_ticks(sim: ExpeditionSim, ticks: int, c: SimCommand) -> void:
 # --- 1. Engine pin & InputMap ----------------------------------------------
 
 static func test_engine_and_inputmap(r: TestRunner) -> void:
-	r.begin("Engine pin & InputMap bindings")
+	r.begin("Engine pin, InputMap & canonical HTML5 export profile")
 	r.expect(GameRules.engine_matches_pin(), "Engine %s != pin %s" % [GameRules.engine_string(), GameRules.ENGINE_PIN])
 	r.expect_eq(GameRules.load_ships().size(), 3, "ship resources")
 	r.expect_eq(GameRules.load_materials().size(), 4, "material resources")
 	r.expect_eq(ProjectSettings.get_setting("physics/common/physics_ticks_per_second"), 60, "physics Hz")
+	var presets := ConfigFile.new()
+	if r.expect_eq(presets.load("res://export_presets.cfg"), OK, "export_presets.cfg parses"):
+		var ids: Array[String] = []
+		for sec in presets.get_sections():
+			if sec.begins_with("preset.") and sec.trim_prefix("preset.").is_valid_int():
+				ids.append(sec)
+		r.expect_eq(ids, ["preset.0"] as Array[String], "single export preset only (no parallel web profiles)")
+		r.expect_eq(String(presets.get_value("preset.0", "name", "")), "HTML5", "preset named HTML5 in Project -> Export")
+		r.expect_eq(String(presets.get_value("preset.0", "platform", "")), "Web", "HTML5 uses Godot 4 Web/HTML5 platform")
+		r.expect(bool(presets.get_value("preset.0", "runnable", false)), "HTML5 preset runnable in editor")
+		r.expect(not bool(presets.get_value("preset.0.options", "variant/thread_support", true)), "HTML5 single-threaded (Pages-compatible)")
+		r.expect(not bool(presets.get_value("preset.0.options", "variant/extensions_support", true)), "HTML5 GDExtension support off")
+		r.expect(not bool(presets.get_value("preset.0.options", "progressive_web_app/enabled", true)), "PWA service worker off (no stale-pack cache drift)")
+		var excluded := String(presets.get_value("preset.0", "exclude_filter", ""))
+		r.expect(excluded.contains("tests/*") and excluded.contains("tools/*"), "tests & tools excluded from HTML5 pack")
+	var workflow_text := FileAccess.get_file_as_string("res://.github/workflows/deploy-pages.yml")
+	var preview_script := FileAccess.get_file_as_string("res://tools/build_web_preview.sh")
+	r.expect(workflow_text.contains("--export-release \"HTML5\""), "Pages CI exports canonical HTML5 preset")
+	r.expect(preview_script.contains("--export-pack \"HTML5\""), "preview script packs canonical HTML5 preset")
 	for action in InputSetup.ACTIONS:
 		if not r.expect(InputMap.has_action(action), "missing action %s" % action):
 			continue

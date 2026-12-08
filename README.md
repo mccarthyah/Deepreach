@@ -103,7 +103,7 @@ godot --headless --path . --script res://tests/run_tests.gd
 godot --headless --path . --script res://tests/run_tests.gd -- --only=campaign,wildlife,hazards,endless,save,hub,touch
 ```
 
-Current baseline (`a0b436c`): **24 / 24 checks passing (3,452 assertions, ~37 s locally / 51 s CI, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
+Current baseline (canonical `HTML5` export profile): **24 / 24 checks passing (3,463 assertions, ~37 s locally, zero warnings/leaks)** on `4.7.2.stable.official.ed1daf0bf`.
 
 ## Play online (GitHub Pages)
 
@@ -113,13 +113,22 @@ Live deployment: **https://mccarthyah.github.io/Deepreach/**
 
 1. Downloads the official pinned **Godot `4.7.2-stable`** Linux editor and export templates from `godotengine/godot` releases (cached by build hash) and fails fast if the engine hash differs from `4.7.2.stable.official.ed1daf0bf`.
 2. Imports resources and runs the full **24-check headless acceptance suite** — a failing test blocks deployment.
-3. Exports the official **single-threaded Web** release (`variant/thread_support=false`, which works on GitHub Pages without custom COOP/COEP headers) plus `.nojekyll`, and deploys via `actions/upload-pages-artifact` + `actions/deploy-pages`.
+3. Exports the project's canonical **`HTML5`** preset (`--export-release "HTML5"`: Godot 4 `platform="Web"`, `variant/thread_support=false`, which works on GitHub Pages without custom COOP/COEP headers) plus `.nojekyll`, and deploys via `actions/upload-pages-artifact` + `actions/deploy-pages`.
 
 Pushes to `main` deploy automatically once merged; pushes to `arena/6952a071-deepreach` run the full build + test + Web export validation gate. Maintainers can also run **Actions → Test & Deploy to GitHub Pages → Run workflow** on `main`. If Pages is ever reset in repository settings, set **Settings → Pages → Build and deployment → Source: GitHub Actions**.
 
-## Build and serve the Web preview
+## HTML5 export & local Web preview
 
-`export_presets.cfg` targets the official **single-threaded Godot 4.7.2** web runtime. Provide the editor binary and a directory containing the official 4.7.2 `index.js`, `index.wasm`, `index.audio.worklet.js`, and `index.audio.position.worklet.js`:
+`export_presets.cfg` defines **one** export preset — **`HTML5`** (`[preset.0]`, Godot 4's `platform="Web"` HTML5 exporter) — shared by the editor, GitHub Pages CI and local previews so export settings never drift:
+
+- **From the Godot editor:** install the official `4.7.2.stable` export templates, open **Project → Export → HTML5**, and **Export Project…** to `build/web/index.html` (gitignored).
+- **From the CLI (same as CI):**
+  ```bash
+  godot --headless --path . --export-release "HTML5" build/web/index.html
+  ```
+- **Profile guarantees:** single-threaded (`variant/thread_support=false`), `variant/extensions_support=false`, PWA service worker **off** (prevents stale `.pck`/`.wasm` caching), `html/canvas_resize_policy=2`, `html/focus_canvas_on_start=true`, mobile safe-area/rotate rules via `html/head_include`, and `tests/*`, `tools/*`, `.github/*` and docs excluded from the pack. The `engine` acceptance check fails if a second preset appears or if CI/preview scripts stop referencing `"HTML5"`. There is no separate JS/HTML game port — HTML/CSS only boots Godot's canvas around the same `.pck`.
+
+For the lightweight local/Arena preview (`tools/build_web_preview.sh`, which packs via `--export-pack "HTML5"` without needing `.tpz` zips installed), provide the editor binary and a directory containing the official 4.7.2 `index.js`, `index.wasm`, `index.audio.worklet.js`, and `index.audio.position.worklet.js`:
 
 ```bash
 GODOT_BIN=/path/to/Godot_v4.7.2-stable_linux.x86_64 \
