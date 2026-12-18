@@ -122,6 +122,23 @@ static func test_engine_and_inputmap(r: TestRunner) -> void:
 	var preview_script := FileAccess.get_file_as_string("res://tools/build_web_preview.sh")
 	r.expect(workflow_text.contains("--export-release \"HTML5\""), "Pages CI exports canonical HTML5 preset")
 	r.expect(preview_script.contains("--export-pack \"HTML5\""), "preview script packs canonical HTML5 preset")
+	# Web bookmark favicon set (mushroom icon) shipped beside index.html.
+	var shell_text := FileAccess.get_file_as_string("res://tools/web_shell.html")
+	r.expect(shell_text.contains("rel=\"icon\"") and shell_text.contains("favicon-32.png"), "preview shell links favicon PNGs")
+	var preset_full := FileAccess.get_file_as_string("res://export_presets.cfg")
+	r.expect(preset_full.contains("rel=\\\"icon\\\"") and preset_full.contains("favicon-32.png") and preset_full.contains("apple-touch-icon.png"), "Pages head_include links favicon + apple-touch-icon")
+	r.expect(workflow_text.contains("tools/web_icons") and workflow_text.contains("_site/favicon-32.png"), "Pages CI copies favicon assets into _site")
+	r.expect(preview_script.contains("tools/web_icons"), "preview script copies favicon assets into OUT_DIR")
+	var icon_sizes := {
+		"favicon-16.png": Vector2i(16, 16),
+		"favicon-32.png": Vector2i(32, 32),
+		"favicon-48.png": Vector2i(48, 48),
+		"apple-touch-icon.png": Vector2i(180, 180),
+		"icon-512.png": Vector2i(512, 512),
+	}
+	for icon_name: String in icon_sizes:
+		var want: Vector2i = icon_sizes[icon_name]
+		r.expect_eq(_png_size("res://tools/web_icons/" + icon_name), want, "%s is %dx%d PNG" % [icon_name, want.x, want.y])
 	for action in InputSetup.ACTIONS:
 		if not r.expect(InputMap.has_action(action), "missing action %s" % action):
 			continue
@@ -138,6 +155,22 @@ static func test_engine_and_inputmap(r: TestRunner) -> void:
 		r.expect_near(InputMap.action_get_deadzone(action), GameRules.STICK_DEADZONE, 0.0001, "%s deadzone" % action)
 	r.expect(Input.get_vector("move_left", "move_right", "move_up", "move_down", 0.2) == Vector2.ZERO, "stick drift at rest")
 	r.note(GameRules.engine_string())
+
+static func _png_size(path: String) -> Vector2i:
+	var f := FileAccess.open(path, FileAccess.READ)
+	if f == null:
+		return Vector2i.ZERO
+	var head := f.get_buffer(24)
+	if head.size() < 24:
+		return Vector2i.ZERO
+	# PNG signature \x89PNG + CR LF SUB LF, then IHDR width/height big-endian at 16..23.
+	if head[0] != 0x89 or head[1] != 0x50 or head[2] != 0x4E or head[3] != 0x47:
+		return Vector2i.ZERO
+	if head[12] != 0x49 or head[13] != 0x48 or head[14] != 0x44 or head[15] != 0x52:
+		return Vector2i.ZERO
+	var w := (head[16] << 24) | (head[17] << 16) | (head[18] << 8) | head[19]
+	var h := (head[20] << 24) | (head[21] << 16) | (head[22] << 8) | head[23]
+	return Vector2i(w, h)
 
 # --- 2. Seed repeatability ---------------------------------------------------
 

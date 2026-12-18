@@ -28,6 +28,9 @@ for file in index.js index.wasm index.audio.worklet.js index.audio.position.work
 	cp "$GODOT_WEB_RUNTIME_DIR/$file" "$OUT_DIR/$file"
 done
 
+# Static favicon assets (excluded from the .pck; served beside index.html).
+cp "$ROOT"/tools/web_icons/*.png "$OUT_DIR/"
+
 PCK_SIZE="$(stat -c %s "$OUT_DIR/index.pck")"
 WASM_SIZE="$(stat -c %s "$OUT_DIR/index.wasm")"
 sed -e "s/__PCK_SIZE__/$PCK_SIZE/g" -e "s/__WASM_SIZE__/$WASM_SIZE/g" \

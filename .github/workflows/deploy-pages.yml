@@ -5,7 +5,7 @@ on:
     branches:
       - main
       # Session preview branch; main remains the permanent auto-deploy target.
-      - arena/6952a071-deepreach
+      - arena/fc32786e-deepreach
   workflow_dispatch:
 
 permissions:
@@ -82,10 +82,13 @@ jobs:
           /tmp/godot-ci/bin/Godot_v4.7.2-stable_linux.x86_64 \
             --headless --path . --export-release "HTML5" "$GITHUB_WORKSPACE/_site/index.html"
           touch _site/.nojekyll
+          cp tools/web_icons/*.png _site/
           ls -lh _site
           test -s _site/index.html
           test -s _site/index.pck
           test -s _site/index.wasm
+          test -s _site/favicon-32.png
+          test -s _site/apple-touch-icon.png
 
       - name: Configure GitHub Pages
         uses: actions/configure-pages@v5
